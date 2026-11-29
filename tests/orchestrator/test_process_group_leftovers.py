@@ -1487,3 +1487,22 @@ class TestCi:
             _work_folder(tmp_path), None, overlay={"CI": "false"}
         )
         assert env["CI"] == "false"
+
+
+# ---------------------------------------------------------------------------
+# Output that is not valid UTF-8 (28 November 2026, FEAT-B861)
+# ---------------------------------------------------------------------------
+
+
+def test_output_that_is_not_utf8_is_read_with_replacements_not_an_error(tmp_path: Path) -> None:
+    """A test that prints binary bytes (a CV upload's 0xff) must not turn the
+    project's test run into "could not start"; the run's result still counts."""
+    proc = _run(tmp_path, "printf 'before \\377\\376 after\\n'; printf 'err \\377\\n' >&2; exit 3")
+    assert proc.returncode == 3
+    assert proc.stdout == "before \ufffd\ufffd after\n"
+    assert proc.stderr == "err \ufffd\n"
+
+
+def test_a_caller_that_names_strict_decoding_still_gets_it(tmp_path: Path) -> None:
+    with pytest.raises(UnicodeDecodeError):
+        _run(tmp_path, "printf '\\377\\n'", errors="strict")
