@@ -1604,7 +1604,7 @@ def run_project_command(
     ended the same way, also outside its group (see the module docstring).
 
     28 November 2026: text output is decoded with undecodable bytes replaced
-    unless the caller names ``errors``, as ``run_in_process_group`` does. A
+    unless the caller names ``errors``, as ``run_in_own_group`` does. A
     project's test that printed a binary upload's bytes in verbose output
     made the strict decode raise, and the checker reported the project's
     tests as "could not start" (FEAT-B861, two tasks failed on it).
