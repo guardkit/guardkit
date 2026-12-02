@@ -1083,6 +1083,52 @@ class TestRequiredPlayerSelection:
         assert config_calls[0]["declared_commands"] == (("test", "make check"),)
 
     @_requires_guardkitfactory
+    @pytest.mark.parametrize("pinned_given", [True, False])
+    def test_rejected_toolchain_block_starts_from_the_pinned_copy(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pinned_given: bool
+    ) -> None:
+        """2 December 2026 (FEAT-DD93): a working copy over a limit no longer
+        stops the builder's start when the task's pinned copy is given; the
+        builder starts from it. Without the reader it refuses, as before."""
+        from guardkit.orchestrator.toolchain_declaration import ToolchainDeclaration
+
+        monkeypatch.setenv(_TEST_ENV_VAR, "langgraph")
+        profile = tmp_path.parent / f"{tmp_path.name}-profile"
+        profile.mkdir()
+        monkeypatch.setenv("DEEPAGENTS_HOME", str(profile))
+        monkeypatch.setattr(selector_module, "_AUTO_DCODE_PROFILE", None)
+        (tmp_path / ".guardkit").mkdir()
+        (tmp_path / ".guardkit" / "config.yaml").write_text(
+            "toolchain:\n  test: 'make check'\n  feature_check_timeout: 16200\n"
+        )
+        constructions, config_calls, _ = self._install_factory(monkeypatch)
+        extra = (
+            {"pinned_toolchain": lambda: ToolchainDeclaration(test="make pinned")}
+            if pinned_given
+            else {}
+        )
+
+        if not pinned_given:
+            with pytest.raises(AgentInvocationError, match="feature_check_timeout"):
+                select_harness(
+                    env_var=_TEST_ENV_VAR,
+                    model=MagicMock(),
+                    cwd=tmp_path,
+                    harness_role="player",
+                )
+            assert config_calls == []
+            return
+        select_harness(
+            env_var=_TEST_ENV_VAR,
+            model=MagicMock(),
+            cwd=tmp_path,
+            harness_role="player",
+            **extra,
+        )
+        assert config_calls[0]["declared_commands"] == (("test", "make pinned"),)
+        assert constructions
+
+    @_requires_guardkitfactory
     @pytest.mark.parametrize(
         "declaration",
         [
@@ -1772,7 +1818,7 @@ class TestLaunchDeclarationReachesTheBackend:
         )
         monkeypatch.setattr(
             selector_module, "_load_player_project_inputs",
-            lambda _wt: {"protected_paths": (), "required_documents": ()},
+            lambda _wt, **_kwargs: {"protected_paths": (), "required_documents": ()},
         )
         monkeypatch.setattr(
             selector_module, "_configure_dcode_launch", lambda _wt: tmp_path

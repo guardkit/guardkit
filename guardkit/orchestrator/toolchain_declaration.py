@@ -660,6 +660,156 @@ def _raise_for_refused_component_cwd(cause: Any, config_path: Path) -> None:
 
 
 # =========================================================================
+# What the builder is told about these settings (2 December 2026)
+# =========================================================================
+#
+# FEAT-DD93: a builder raised ``feature_check_timeout`` past its limit, the
+# whole block was rejected and every later task stopped, and no agent had
+# been told the limit existed. The ranges below are read from the schema's
+# own field bounds, so the builder's line cannot drift from what is enforced.
+
+
+def _models_in(annotation: Any) -> List[type]:
+    """The pydantic models named anywhere in a field's type."""
+    import typing
+
+    found: List[type] = []
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        found.append(annotation)
+    for arg in typing.get_args(annotation):
+        found.extend(_models_in(arg))
+    return found
+
+
+def toolchain_setting_limits(
+    model: Optional[type] = None,
+) -> List[Tuple[str, Optional[str], Optional[str]]]:
+    """Every numeric setting with a bound in the ``toolchain:`` schema.
+
+    Returns ``(name, lowest, highest)`` sorted by name, read from the field
+    bounds of ``model`` (the declaration by default) and of every model it
+    contains. ``lowest``/``highest`` are written as the builder should read
+    them (``"1"``, or ``"more than 0"`` for an exclusive bound); ``None``
+    when that side is open. A name bounded the same way in several places
+    (the root, a component, a ``parts:`` entry) is listed once.
+    """
+    model = model or ToolchainDeclaration
+    seen: List[type] = []
+    pending = [model]
+    limits: Dict[Tuple[str, Optional[str], Optional[str]], None] = {}
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.append(current)
+        for name, info in current.model_fields.items():
+            pending.extend(_models_in(info.annotation))
+            low: Optional[str] = None
+            high: Optional[str] = None
+            for bound in info.metadata:
+                if getattr(bound, "ge", None) is not None:
+                    low = str(bound.ge)
+                elif getattr(bound, "gt", None) is not None:
+                    low = f"more than {bound.gt}"
+                if getattr(bound, "le", None) is not None:
+                    high = str(bound.le)
+                elif getattr(bound, "lt", None) is not None:
+                    high = f"less than {bound.lt}"
+            if low is not None or high is not None:
+                limits[(name, low, high)] = None
+    return sorted(limits)
+
+
+def toolchain_limits_text(model: Optional[type] = None) -> str:
+    """The builder's plain list of the allowed range of each bounded setting."""
+    lines = []
+    for name, low, high in toolchain_setting_limits(model):
+        unit = " seconds" if name.endswith("_timeout") else ""
+        if low is not None and high is not None:
+            allowed = f"from {low} to {high}{unit}"
+        elif low is not None:
+            allowed = f"at least {low}{unit}"
+        else:
+            allowed = f"at most {high}{unit}"
+        lines.append(f"- `{name}`: {allowed}")
+    if not lines:
+        return ""
+    return (
+        "## Limits on the project's toolchain settings\n"
+        "\n"
+        f"In the `{TOOLCHAIN_KEY}:` block of `{CONFIG_RELATIVE_PATH.as_posix()}`, "
+        "wherever these settings appear, the factory accepts only these values:\n"
+        + "\n".join(lines)
+        + "\n\nA value outside its range makes the factory reject the whole "
+        f"`{TOOLCHAIN_KEY}:` block and stop the build.\n"
+    )
+
+
+def toolchain_block_problem(text: Optional[str]) -> Optional[str]:
+    """Why the ``toolchain:`` block in a config text is rejected, else ``None``.
+
+    ``None`` when the text is absent, is not YAML, is not a mapping, or has
+    no ``toolchain:`` key (those are not this block's problem). Otherwise
+    one line per rejected field, naming the field, the rule and the value.
+    """
+    if text is None:
+        return None
+    try:
+        data = yaml.safe_load(text)
+    except Exception:  # noqa: BLE001 — not this block's problem
+        return None
+    if not isinstance(data, dict) or data.get(TOOLCHAIN_KEY) is None:
+        return None
+    try:
+        parse_toolchain_block(data[TOOLCHAIN_KEY])
+    except ValueError as exc:
+        cause = exc.__cause__
+        if not isinstance(cause, ValidationError):
+            return str(exc)
+        lines = []
+        for error in cause.errors()[:20]:
+            where = ".".join(str(part) for part in error.get("loc", ())) or TOOLCHAIN_KEY
+            lines.append(
+                f"- `{where}`: {error.get('msg')} (the file has {error.get('input')!r})"
+            )
+        return "\n".join(lines)
+    return None
+
+
+def working_toolchain_problem(worktree: Path) -> Optional[str]:
+    """:func:`toolchain_block_problem` for ``<worktree>/.guardkit/config.yaml``."""
+    try:
+        text = (Path(worktree) / CONFIG_RELATIVE_PATH).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return toolchain_block_problem(text)
+
+
+def builder_settings_section(worktree: Optional[Path]) -> str:
+    """The builder prompt's part about the toolchain settings.
+
+    Always the limits list; and, when the working copy's block is rejected,
+    the reasons, so the builder can repair its own edit in this turn.
+    """
+    section = toolchain_limits_text()
+    problem = working_toolchain_problem(worktree) if worktree is not None else None
+    if problem:
+        section = (
+            "## The project's toolchain settings do not load\n"
+            "\n"
+            f"The factory rejects the `{TOOLCHAIN_KEY}:` block in "
+            f"`{CONFIG_RELATIVE_PATH.as_posix()}` in your working directory, so the "
+            "factory is using the task's pinned copy of those settings, not "
+            "this file:\n"
+            f"{problem}\n"
+            "\n"
+            "Repair the block in this turn so that it loads again.\n"
+            "\n" + section
+        )
+    return section
+
+
+# =========================================================================
 # Snapshot at task load (design §B.4 — the crux, NOT optional)
 # =========================================================================
 #
@@ -1198,4 +1348,9 @@ __all__ = [
     "declared_no_tests_ran",
     "install_time_limit",
     "ran_marker_problem",
+    "toolchain_setting_limits",
+    "toolchain_limits_text",
+    "toolchain_block_problem",
+    "working_toolchain_problem",
+    "builder_settings_section",
 ]

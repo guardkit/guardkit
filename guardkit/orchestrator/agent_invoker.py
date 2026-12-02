@@ -12,7 +12,7 @@ from contextlib import aclosing, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple, Union
 
 from guardkit.lib.project_git import run_git
 
@@ -58,6 +58,7 @@ from guardkit.orchestrator.paths import (
 )
 from guardkit.orchestrator.docker_fixtures import render_player_recipes
 from guardkit.orchestrator.launch_declaration import load_launch_snapshot
+from guardkit.orchestrator.toolchain_declaration import builder_settings_section
 from guardkit.orchestrator.prompts import load_protocol
 from guardkit.orchestrator import evidence_repos as evidence_repos_lib
 from guardkit.orchestrator.evidence_repos import EvidenceRepo
@@ -3552,6 +3553,12 @@ Please address all feedback points in this turn.
   ],'''
 
 
+        # 2 December 2026 (FEAT-DD93): the toolchain settings' limits, and
+        # the reason when the working copy's block is rejected.
+        settings_section = builder_settings_section(
+            Path(self.worktree_path) if self.worktree_path else None
+        )
+
         # TASK-AB-INVARIANTTEST01: responsibility 2 carries the
         # invariant-not-snapshot constraint (location 1 of the three
         # Player-prompt locations; locations 2-3 live in
@@ -3567,7 +3574,7 @@ Turn: {turn}
 
 {requirements}
 {criteria_section}{feedback_section}
-
+{settings_section}
 ## Your Responsibilities
 
 1. Implement the code to satisfy the requirements
@@ -4805,6 +4812,29 @@ The builder's concerns, what it says remains, and the files git saw it create an
             for server in servers
         ]
 
+    def _pinned_toolchain_reader(
+        self, task_id: Optional[str]
+    ) -> Optional[Callable[[], Any]]:
+        """A reader of the task's pinned toolchain copy, for the builder's start.
+
+        2 December 2026 (FEAT-DD93): when the working copy's ``toolchain:``
+        block is rejected, the builder starts from this copy (the one the
+        checks read) instead of refusing, and its prompt names the error.
+        ``None`` without a task: the start-up refuses as before.
+        """
+        if task_id is None:
+            return None
+        worktree = self.worktree_path
+
+        def read() -> Any:
+            from guardkit.orchestrator.toolchain_declaration import (
+                load_toolchain_snapshot,
+            )
+
+            return load_toolchain_snapshot(task_id, worktree)
+
+        return read
+
     def _reviewer_language_servers(
         self, task_id: Optional[str]
     ) -> Optional[List[Dict[str, Any]]]:
@@ -5116,6 +5146,9 @@ The builder's concerns, what it says remains, and the files git saw it create an
                 # The task's pinned `launch:` settings and scratch folders for
                 # the shell (LangGraph only). None without a task or a block.
                 launch_declaration=load_launch_snapshot(task_id, self.worktree_path),
+                # 2 December 2026: the builder starts from the task's pinned
+                # toolchain copy when its working copy's block is rejected.
+                pinned_toolchain=self._pinned_toolchain_reader(task_id),
                 # 29 October 2026: the code_references settings (LangGraph
                 # only): the builder's, and the review look-up pass's (the
                 # build reviewer design: in-memory only); none for the
@@ -8373,6 +8406,10 @@ The builder's concerns, what it says remains, and the files git saw it create an
             "make the words match.\n"
         )
 
+        # 2 December 2026 (FEAT-DD93): the allowed range of each bounded
+        # toolchain setting, read from the schema, and the reason when the
+        # working copy's block is rejected.
+        settings_section = "\n" + builder_settings_section(self.worktree_path)
 
         # --- Section 4: Coach feedback (inline when available) ---
         feedback_section = ""
@@ -8457,6 +8494,7 @@ The builder's concerns, what it says remains, and the files git saw it create an
             + turn_section
             + requirements_section
             + criterion_reporting_section
+            + settings_section
             + feedback_section
             + context_section
             + "\n---\n\n"
@@ -8910,6 +8948,7 @@ This summary will be parsed automatically. Use the exact marker formats shown ab
                     launch_declaration=load_launch_snapshot(
                         task_id, self.worktree_path
                     ),
+                    pinned_toolchain=self._pinned_toolchain_reader(task_id),
                     language_servers=self._builder_language_servers(task_id),
                 )
 

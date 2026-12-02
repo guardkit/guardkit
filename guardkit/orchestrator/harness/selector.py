@@ -386,8 +386,19 @@ def _player_path_list(raw: Any, *, field: str, config_path: Path) -> tuple[str, 
     )
 
 
-def _load_player_project_inputs(worktree: Path) -> dict[str, Any]:
-    """Load generic Player inputs from the repository's own declaration."""
+def _load_player_project_inputs(
+    worktree: Path,
+    *,
+    pinned_toolchain: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Load generic Player inputs from the repository's own declaration.
+
+    ``pinned_toolchain`` (2 December 2026, FEAT-DD93): when given and the
+    working copy's ``toolchain:`` block is rejected, the builder starts from
+    what it returns (the task's pinned copy, the one the checks read) instead
+    of refusing, so it can repair its own edit. See
+    :func:`_parse_player_project_inputs`.
+    """
 
     config_path = worktree / ".guardkit" / "config.yaml"
     if config_path.exists():
@@ -403,6 +414,7 @@ def _load_player_project_inputs(worktree: Path) -> dict[str, Any]:
         text,
         config_path=config_path,
         has_file=lambda rel: (worktree / rel).is_file(),
+        pinned_toolchain=pinned_toolchain,
     )
     return inputs
 
@@ -412,12 +424,18 @@ def _parse_player_project_inputs(
     *,
     config_path: Path | str,
     has_file: Callable[[str], bool],
+    pinned_toolchain: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     """Parse the project's declaration from its text — the one parser.
 
     Used for the Player (the worktree file) and for the Coach's capture (the
     same file at the build's source commit). ``has_file`` says whether a
     conventional instruction file exists in that source.
+
+    A rejected ``toolchain:`` block raises, unless ``pinned_toolchain`` is
+    given (only the builder's start-up gives it): then the declared commands
+    come from the declaration it returns (``None``: nothing declared), and
+    the switch is logged. Every other caller is unchanged.
     """
 
     if text is not None:
@@ -491,9 +509,27 @@ def _parse_player_project_inputs(
         try:
             declaration = parse_toolchain_block(raw_toolchain)
         except ValueError as exc:
-            raise AgentInvocationError(
-                f"Invalid Player command declaration in {config_path}: {exc}"
-            ) from exc
+            if pinned_toolchain is None:
+                raise AgentInvocationError(
+                    f"Invalid Player command declaration in {config_path}: {exc}"
+                ) from exc
+            from guardkit.orchestrator.toolchain_declaration import (
+                toolchain_block_problem,
+            )
+
+            declaration = pinned_toolchain()
+            logger.warning(
+                "The builder starts from the task's pinned copy of the toolchain "
+                "settings%s, not from the working copy %s, which the factory "
+                "rejects:\n%s\nThe builder is shown this so it can repair the file.",
+                "" if declaration is not None
+                else " (the task has none, so no commands are declared)",
+                config_path,
+                toolchain_block_problem(text) or exc,
+            )
+    else:
+        declaration = None
+    if declaration is not None:
         for command_name in _COMMAND_FIELDS:
             command = getattr(declaration, command_name)
             if command:
@@ -1125,6 +1161,10 @@ def select_harness(
     # ``code_references``. Since 31 October the SDK harness also runs them,
     # as a Claude Code plugin.
     language_servers = harness_kwargs.pop("language_servers", None)
+    # 2 December 2026 (FEAT-DD93): a zero-argument reader of the task's pinned
+    # toolchain copy. The LangGraph builder starts from it when the working
+    # copy's ``toolchain:`` block is rejected; without it, that still refuses.
+    pinned_toolchain = harness_kwargs.pop("pinned_toolchain", None)
 
     # Role is consumed by this selector so it never leaks into either
     # concrete constructor. LangGraph Player selects the required dcode route;
@@ -1297,7 +1337,9 @@ def select_harness(
                     "Factory revision; native Player fallback is not permitted."
                 )
             task_worktree = Path(cwd)
-            project_inputs = _load_player_project_inputs(task_worktree)
+            project_inputs = _load_player_project_inputs(
+                task_worktree, pinned_toolchain=pinned_toolchain
+            )
             # Step 2 (26 October 2026): the backend is given the protected
             # FILES that existed at the build's start commit, not the folders,
             # so a file the builder creates in a protected folder stays its own
