@@ -20,6 +20,13 @@ Player's own instructions keep working unchanged. Moving rather than copying
 also stops an earlier round's higher-numbered turn being read as the latest.
 This copies the rollback archive's pattern in ``worktree_checkpoints``.
 
+The task's model record (``sdk_debug/``, kept when
+``GUARDKIT_AUTOBUILD_PRESERVE_DEBUG`` is on) is numbered by turn the same way,
+and each new turn 1 wiped the earlier round's ``sdk_debug/turn_1/``. Since 5
+December 2026 it moves into the same ``round-<N>/`` as the turn files. This
+covers every re-entry that starts again at turn 1: a gate's repair round, the
+once-per-wave retry of a failed task and the end review's repair.
+
 A record never fails a build: a folder or file that cannot be moved is logged
 and the round goes ahead as it would have before.
 """
@@ -39,6 +46,10 @@ TURN_FILE_GLOB = "*_turn_*.json"
 
 #: The folder name an archived round goes into.
 ROUND_DIR_PREFIX = "round-"
+
+#: The task's model record folder (``guardkit.orchestrator.sdk_debug``),
+#: moved with the turn files.
+MODEL_RECORD_DIR = "sdk_debug"
 
 _ROUND_DIR = re.compile(r"^round-(\d+)$")
 
@@ -80,6 +91,7 @@ def archive_turn_files(task_id: str, folders: Iterable[Path]) -> Optional[int]:
         folders = [f for f in _unique_folders(folders) if f.is_dir()]
         moving = {
             folder: sorted(p for p in folder.glob(TURN_FILE_GLOB) if p.is_file())
+            + [p for p in (folder / MODEL_RECORD_DIR,) if p.is_dir()]
             for folder in folders
         }
         if not any(moving.values()):
@@ -105,14 +117,14 @@ def archive_turn_files(task_id: str, folders: Iterable[Path]) -> Optional[int]:
                     moved += 1
                 except OSError as exc:
                     logger.warning(
-                        "[%s] Turn file %s could not be moved into %s: %s; "
+                        "[%s] %s could not be moved into %s: %s; "
                         "the repair round goes ahead.",
                         task_id, path.name, target, exc,
                     )
         if not moved:
             return None
         logger.info(
-            "[%s] Kept the earlier round's %d turn file(s) in %s%d/ before the "
+            "[%s] Kept the earlier round's %d turn file(s) and record(s) in %s%d/ before the "
             "repair round.",
             task_id, moved, ROUND_DIR_PREFIX, number,
         )

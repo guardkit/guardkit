@@ -132,6 +132,25 @@ class TestAPIKeyRedaction:
         assert "ghs_ABCDEFGHIJKLMNOPQRSTUVWXYZ" not in result
         assert "[REDACTED]" in result
 
+    @pytest.mark.parametrize(
+        "token",
+        [
+            "gho_FAKEabcdefghijklmnopqrstuvwxyz0123",
+            "ghu_FAKEabcdefghijklmnopqrstuvwxyz0123",
+            "ghr_FAKEabcdefghijklmnopqrstuvwxyz0123",
+            "github_pat_11FAKE0123456789_abcdefghijklmnopqrstuvwxyz",
+        ],
+    )
+    def test_other_github_tokens_on_their_own(
+        self, redactor: SecretRedactor, token: str
+    ) -> None:
+        """GitHub's OAuth, user-to-server, refresh and fine-grained tokens are
+        redacted even with no setting name beside them (5 December 2026: the
+        model record keeps thinking text). The values are made up."""
+        result = redactor.redact(f"the model saw {token} in a file")
+        assert token not in result
+        assert result == "the model saw [REDACTED] in a file"
+
 
 # ============================================================================
 # Bearer Token Pattern Tests

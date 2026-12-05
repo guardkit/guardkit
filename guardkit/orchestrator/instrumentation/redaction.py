@@ -39,8 +39,12 @@ DEFAULT_REDACTION_PATTERNS: List[str] = [
     r"sk-[A-Za-z0-9_-]{10,}",
     # AWS access key IDs: AKIA followed by 16 uppercase alphanumeric
     r"AKIA[A-Z0-9]{12,}",
-    # GitHub personal access tokens (ghp_) and server tokens (ghs_)
-    r"gh[ps]_[A-Za-z0-9]{10,}",
+    # GitHub tokens: personal (ghp_), OAuth (gho_), user-to-server (ghu_),
+    # server (ghs_) and refresh (ghr_) tokens
+    r"gh[pousr]_[A-Za-z0-9]{10,}",
+    # GitHub fine-grained personal access tokens (5 December 2026: the model
+    # record carries thinking text, where a token can appear on its own)
+    r"github_pat_[A-Za-z0-9_]{20,}",
     # Bearer tokens: "Bearer " followed by a JWT-like or opaque token
     r"(?i)bearer\s+[A-Za-z0-9._-]{10,}",
     # Password/secret environment variables: KEY=value patterns

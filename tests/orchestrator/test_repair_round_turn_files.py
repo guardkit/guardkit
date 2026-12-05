@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
 from unittest.mock import MagicMock, patch
@@ -91,8 +92,16 @@ def _feature() -> MagicMock:
     return feature
 
 
-def _reopen(layout: _Layout, feature: MagicMock, repair_turns: int, label: str) -> None:
-    """Run the real gate-driven re-entry; the repair round writes its turns."""
+def _reopen(
+    layout: _Layout, feature: MagicMock, repair_turns: int, label: str,
+    status: str = "completed", round_writes=None,
+) -> None:
+    """Run the real gate-driven re-entry; the repair round writes its turns.
+
+    ``status="failed"`` runs the failed-task re-entry instead (the once-per-
+    wave retry and the end review's repair). ``round_writes`` is called as
+    the round starts, standing in for whatever else its turns write.
+    """
     fo = FeatureOrchestrator(
         repo_root=layout.repo, worktree_manager=MagicMock(), quiet=True
     )
@@ -102,13 +111,15 @@ def _reopen(layout: _Layout, feature: MagicMock, repair_turns: int, label: str) 
     )
 
     def _execute_task_owned(task, feature_, worktree_, **_kwargs):
+        if round_writes is not None:
+            round_writes(label)
         layout.write_round(label, repair_turns)
         return TaskExecutionResult(
             task_id=task.id, success=True, total_turns=repair_turns,
             final_decision="approved",
         )
 
-    feature.tasks[0].status = "completed"
+    feature.tasks[0].status = status
     with patch.object(fo, "_execute_task_owned", side_effect=_execute_task_owned), \
             patch("guardkit.orchestrator.feature_orchestrator.FeatureLoader.find_task",
                   side_effect=lambda f, tid: f.tasks[0]), \
@@ -223,3 +234,69 @@ class TestAFailedMoveNeverStopsTheRound:
         folder.mkdir()
         assert archive_turn_files(TASK_ID, [folder]) is None
         assert not (folder / "round-1").exists()
+
+
+@dataclass
+class _Said:
+    """One recorded event (the recorder writes a dataclass's fields)."""
+
+    said: str
+
+
+class TestTheModelRecordMovesWithItsRound:
+    """5 December 2026: the task's model record (``sdk_debug/``) is numbered
+    by turn too, and a re-entry's turn 1 wiped the earlier round's
+    ``sdk_debug/turn_1/``. It now moves into the same ``round-<N>/``."""
+
+    @staticmethod
+    def _record(layout: _Layout, label: str) -> None:
+        from guardkit.orchestrator import sdk_debug
+
+        for role in ("player", "coach"):
+            debug_dir = sdk_debug.preserve_prompt(
+                layout.worktree, TASK_ID, 1, role, f"{label} prompt", None
+            )
+            assert debug_dir is not None
+            sdk_debug.preserve_event(debug_dir, _Said(f"{label} {role}"))
+
+    @staticmethod
+    def _said(debug_dir: Path) -> List[str]:
+        lines = (debug_dir / "messages.jsonl").read_text().splitlines()
+        return [json.loads(line)["said"] for line in lines]
+
+    @pytest.mark.parametrize("status", ["completed", "failed"])
+    def test_the_earlier_rounds_record_survives_the_new_turn_1(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str
+    ) -> None:
+        monkeypatch.setenv("GUARDKIT_AUTOBUILD_PRESERVE_DEBUG", "1")
+        layout = _Layout(tmp_path)
+        layout.write_round("first", 1)
+        self._record(layout, "first")
+
+        _reopen(
+            layout, _feature(), repair_turns=1, label="repair-1", status=status,
+            round_writes=lambda label: self._record(layout, label),
+        )
+
+        kept = layout.wt_public / "round-1" / "sdk_debug" / "turn_1"
+        assert self._said(kept) == ["first player"]
+        assert self._said(kept / "coach") == ["first coach"]
+        assert (kept / "prompt.txt").read_text() == "first prompt"
+        live = layout.wt_public / "sdk_debug" / "turn_1"
+        assert self._said(live) == ["repair-1 player"]
+        assert self._said(live / "coach") == ["repair-1 coach"]
+        # The turn files of that round went to the same folder.
+        assert (layout.wt_public / "round-1" / "player_turn_1.json").exists()
+
+    def test_a_record_alone_still_makes_a_round(self, tmp_path: Path) -> None:
+        """An attempt cut off before any turn file was written still leaves
+        its record, and that record is kept."""
+        folder = tmp_path / TASK_ID
+        record = folder / "sdk_debug" / "turn_1"
+        record.mkdir(parents=True)
+        (record / "messages.jsonl").write_text('{"said": "cut off"}\n')
+
+        assert archive_turn_files(TASK_ID, [folder]) == 1
+        kept = folder / "round-1" / "sdk_debug" / "turn_1" / "messages.jsonl"
+        assert kept.read_text() == '{"said": "cut off"}\n'
+        assert not (folder / "sdk_debug").exists()

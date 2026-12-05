@@ -815,12 +815,20 @@ _FAILURE_TEXT_FIELD = re.compile(
 _FAILURE_TEXT_STRING = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""")
 
 
-def _failure_text_credentials(value: str) -> str:
+#: What a recorded event shows where the masking left out the rest of a text
+#: (5 December 2026). The masking is unchanged; this only makes what it cost
+#: countable in the record: one marker for every text it cut short. It starts
+#: with the ordinary mask, so a reader looking for masked text still finds it.
+MASKED_REST_MARKER = "[REDACTED] [the rest of this text was left out]"
+
+
+def _failure_text_credentials(value: str, rest_marker: str = "[REDACTED]") -> str:
     """Mask textual credential assignments before any truncation.
 
     Keep unambiguous quoted values' surrounding text verbatim. For an unquoted,
     structured, incomplete or continued value, discard the remaining text: its endpoint
     cannot be established safely in numbered or partially returned file output.
+    ``rest_marker`` stands in for the discarded text.
     """
     parts = []
     end = 0
@@ -849,7 +857,7 @@ def _failure_text_credentials(value: str) -> str:
             and tail.startswith((",", "}", "]"))
         )
         if quoted is None or (tail and not tail.startswith(("\r", "\n")) and not json_boundary):
-            parts.append("[REDACTED]")
+            parts.append(rest_marker)
             return "".join(parts)
         parts.append(quoted[0][0] + "[REDACTED]" + quoted[0][-1])
         end = quoted.end()
@@ -862,7 +870,8 @@ def _event_text_credentials(value: Any) -> Any:
     failure record's size limits: text assignments as
     :func:`_failure_text_credentials` finds them, the values of the
     process's own credential settings, and text values under
-    credential-named keys (numbers such as token counts are kept)."""
+    credential-named keys (numbers such as token counts are kept). A text
+    whose rest was left out ends with :data:`MASKED_REST_MARKER`."""
     secrets = sorted({
         item for key, item in os.environ.items()
         if item and _credential_field(key)
@@ -870,7 +879,7 @@ def _event_text_credentials(value: Any) -> Any:
 
     def walk(item: Any) -> Any:
         if type(item) is str:
-            item = _failure_text_credentials(item)
+            item = _failure_text_credentials(item, rest_marker=MASKED_REST_MARKER)
             for secret in secrets:
                 item = item.replace(secret, "[REDACTED]")
             return item
@@ -1367,6 +1376,7 @@ def prune_old_turns_if_needed(task_sdk_debug_dir: Path) -> None:
 
 __all__ = [
     "ENV_VAR",
+    "MASKED_REST_MARKER",
     "preservation_enabled",
     "preservation_enabled_for_repo",
     "compute_debug_dir",
