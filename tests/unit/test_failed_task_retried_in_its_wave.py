@@ -213,3 +213,59 @@ def test_the_failed_attempts_turn_files_are_moved_aside_before_the_retry(tmp_pat
         task.status = "pending"
         orch._execute_task(task, feature, _worktree(repo), seed_feedback=None)
         archive.assert_not_called()
+
+
+# --- a retry that fails again keeps the first attempt's red tests (5 December 2026) -------------
+# ai-transition docs/designs/factory-faults-1-2-2026-12-02.md, part (a): FEAT-DD93 TASK-002 was red
+# on all five turns, its retry's tests "could not run", and the approved part was offered.
+
+
+def _red(task_id: str) -> TaskExecutionResult:
+    return TaskExecutionResult(task_id=task_id, success=False, total_turns=5, final_decision="max_turns_exceeded",
+                               real_check_failed=True)
+
+
+def _offer_after_retry(tmp_path: Path, first: TaskExecutionResult, again: TaskExecutionResult):
+    """The approved part's head the finaliser would offer after ``first`` and its retry ``again``."""
+    orch = _orchestrator(tmp_path)
+    feature = _feature({"T-1": "completed", "T-2": "failed"})
+    with patch.object(orch, "_execute_wave", side_effect=_rerun(again)):
+        wave = orch._retry_failed_tasks(3, feature, _worktree(tmp_path), _wave(_done("T-1"), first))
+    with patch.object(task_work_scope, "approved_head", return_value="a" * 40):
+        return orch._approved_head_for_offer(
+            _worktree(tmp_path), [wave], tasks_completed=1, smoke_gate_failed=False, feature_check_error=None,
+        )
+
+
+def test_red_then_a_retry_whose_tests_could_not_run_offers_nothing(tmp_path: Path) -> None:
+    # The retry's own runner measured nothing: neither failed nor passed.
+    assert _offer_after_retry(tmp_path, _red("T-2"), _failed("T-2")) is None
+
+
+def test_red_then_a_retry_whose_tests_passed_offers_the_approved_part(tmp_path: Path) -> None:
+    again = TaskExecutionResult(task_id="T-2", success=False, total_turns=1, final_decision="max_turns_exceeded",
+                                real_check_passed=True)
+    assert _offer_after_retry(tmp_path, _red("T-2"), again) == "a" * 40
+
+
+def test_never_measured_then_a_retry_that_fails_offers_the_approved_part(tmp_path: Path) -> None:
+    # A missing measurement is advice, not a failure (24 October 2026): FEAT-E673 and FEAT-2C7A.
+    assert _offer_after_retry(tmp_path, _failed("T-2"), _failed("T-2")) == "a" * 40
+
+
+def test_a_retry_that_succeeds_replaces_the_red_attempt(tmp_path: Path) -> None:
+    orch = _orchestrator(tmp_path)
+    with patch.object(orch, "_execute_wave", side_effect=_rerun(_done("T-2"))):
+        wave = orch._retry_failed_tasks(3, _feature({"T-2": "failed"}), _worktree(tmp_path), _wave(_red("T-2")))
+    assert wave.results[0].success is True and wave.results[0].real_check_failed is False
+
+
+def test_the_task_runner_says_its_tests_passed_only_after_a_measured_pass() -> None:
+    from guardkit.orchestrator.autobuild import AutoBuildOrchestrator
+
+    runner = AutoBuildOrchestrator.__new__(AutoBuildOrchestrator)
+    assert runner.real_check_passed is False  # never measured
+    runner._measured_check_failed = {"tests": True}
+    assert (runner.real_check_failed, runner.real_check_passed) == (True, False)
+    runner._measured_check_failed = {"tests": False}
+    assert (runner.real_check_failed, runner.real_check_passed) == (False, True)

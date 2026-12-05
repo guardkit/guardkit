@@ -803,7 +803,6 @@ def test_a_refused_review_says_the_feature_was_not_reviewed_and_why(
               "one of its calls")
     assert record["status"] == "finished"  # a resumed build still does not review again
     assert record["not_reviewed"] == reason
-    assert orchestrator._end_review_not_reviewed == reason
 
 
 def test_a_round_two_that_cannot_run_says_the_repair_was_not_reviewed_again(
@@ -820,24 +819,26 @@ def test_a_round_two_that_cannot_run_says_the_repair_was_not_reviewed_again(
     )
 
 
-def test_a_last_repair_after_the_last_round_says_it_was_not_reviewed_again(
+def test_a_last_repair_after_the_last_round_is_left_to_the_card_s_own_rule(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # 24 November 2026: Go FEAT-63E9, TypeScript FEAT-3CCF and Python FEAT-C62E merged with a
-    # second repair no review looked at, and the card said nothing.
+    # second repair no review looked at, and the card said nothing. Since 5 December 2026 the
+    # card's sentence about it comes from end_review.unreviewed (tests below), which compares
+    # the commit each review copied with the commit offered; the record keeps those commits.
     worktree = _repo(tmp_path / "wt")
     orchestrator = _orchestrator(tmp_path / "main", worktree)
     seen = _answers(monkeypatch, [FAULT, FAULT, FAULT])
+    start = _git(worktree, "rev-parse", "HEAD")
 
     end_review.run_end_review(orchestrator, _feature(), SimpleNamespace(path=worktree), [])
 
     record = _record(tmp_path / "main")
-    reason = ("the last repair was not reviewed again, because the end review stops after "
-              f"{end_review.REPAIR_ROUNDS} rounds (the project's checks run on it next)")
     assert len(seen) == end_review.REPAIR_ROUNDS  # no third review was asked for
     assert record["status"] == "finished"
-    assert record["not_reviewed"] == reason
-    assert orchestrator._end_review_not_reviewed == reason
+    assert "not_reviewed" not in record
+    assert [r["reviewed_commit"] for r in record["rounds"]] == [
+        start, record["rounds"][0]["repair"]["after_commit"]]
 
 
 def test_a_repair_that_the_next_round_passes_has_no_not_reviewed_reason(
@@ -850,7 +851,6 @@ def test_a_repair_that_the_next_round_passes_has_no_not_reviewed_reason(
     end_review.run_end_review(orchestrator, _feature(), SimpleNamespace(path=worktree), [])
 
     assert "not_reviewed" not in _record(tmp_path / "main")
-    assert orchestrator._end_review_not_reviewed is None
 
 
 def test_a_review_that_answers_has_no_not_reviewed_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -861,7 +861,6 @@ def test_a_review_that_answers_has_no_not_reviewed_reason(tmp_path: Path, monkey
     end_review.run_end_review(orchestrator, _feature(), SimpleNamespace(path=worktree), [])
 
     assert "not_reviewed" not in _record(tmp_path / "main")
-    assert orchestrator._end_review_not_reviewed is None
 
 
 def test_a_skipped_review_has_no_not_reviewed_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1059,3 +1058,193 @@ def test_the_clock_reaches_the_real_harness_for_the_end_review_only(
             permission_mode="bypassPermissions", task_id="TASK-ER-001", turn=1))
 
     assert built == [True, False]
+
+
+# --- what no review read, for the merge card (5 December 2026) -----------------------------------
+# ai-transition docs/designs/merge-card-late-fixes-2026-12-05.md: 25 of 65 merged builds carried
+# commits no review read (the end review's last repair, and repairs after the root check or the
+# whole-feature check failed); the card said nothing in 7 and too little in 5.
+
+
+def _private(worktree: Path, root_runs: List[Dict[str, Any]], attempts: List[Dict[str, Any]]) -> None:
+    """The root check's and the whole-feature check's records, where the build writes them."""
+    folder = worktree / ".guardkit" / "autobuild-private"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "root_check.json").write_text(json.dumps({"feature_id": FEATURE_ID, "runs": root_runs}))
+    (folder / "feature_check.json").write_text(json.dumps({"feature": FEATURE_ID, "attempts": attempts}))
+
+
+def _passed_at(commit: str, ran_at: str = "2026-12-05T10:00:00") -> tuple:
+    return ([{"run": 1, "status": "passed", "candidate_sha": commit, "ran_at": ran_at, "repair": None}],
+            [{"attempt": 1, "candidate_sha": commit, "passed": True, "outcome": "passed", "ran_at": ran_at + ".5"}])
+
+
+def test_two_rounds_with_faults_name_the_end_review_s_last_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worktree = _repo(tmp_path / "wt")
+    _answers(monkeypatch, [FAULT, FAULT])
+    end_review.run_end_review(_orchestrator(tmp_path / "main", worktree), _feature(),
+                              SimpleNamespace(path=worktree), [])
+    record = _record(tmp_path / "main")
+    reviewed = record["rounds"][1]["reviewed_commit"]
+    head = _git(worktree, "rev-parse", "HEAD")
+    _private(worktree, *_passed_at(head))
+
+    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head)
+
+    assert found["from"] == reviewed and found["to"] == head
+    assert found["commits"] == [head] and found["files"] == ["repair-2.txt"]
+    assert [s["kind"] for s in found["steps"]] == [end_review.END_REVIEW_REPAIR]
+    assert found["unexplained_commits"] == []
+    assert found["sentence"] == (
+        "Not reviewed: after the last review, the end review's last repair (it stops after 2 rounds) "
+        f"changed 1 file in 1 commit ({reviewed[:8]} to {head[:8]}): repair-2.txt. The root check and "
+        "the whole-feature check passed on the result, but no review has read these changes. Look at "
+        "these files before approving."
+    )
+
+
+def test_a_repair_the_next_round_reviewed_gives_no_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worktree = _repo(tmp_path / "wt")
+    _answers(monkeypatch, [FAULT, "NO FAULTS"])
+    end_review.run_end_review(_orchestrator(tmp_path / "main", worktree), _feature(),
+                              SimpleNamespace(path=worktree), [])
+    head = _git(worktree, "rev-parse", "HEAD")
+    _private(worktree, *_passed_at(head))
+
+    assert end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head) is None
+
+
+def _checks_history(worktree: Path, recorded: bool) -> tuple:
+    """A build whose one review found nothing, then a root check repair and a whole-feature
+    repair of two commits. ``recorded``: the records name each repair's commit after it (as
+    written since 5 December 2026); otherwise they are the older shape."""
+    reviewed = _git(worktree, "rev-parse", "HEAD")
+    _write(worktree, "src/lint.py", "x = 1\n")
+    root_fix = _commit(worktree, "root check repair")
+    _write(worktree, "src/feature.py", "a\n")
+    first = _commit(worktree, "whole-feature repair, first commit")
+    _write(worktree, "src/feature.py", "b\n")
+    _write(worktree, "tests/test_feature.py", "ok\n")
+    second = _commit(worktree, "whole-feature repair, second commit")
+    record = {"feature": FEATURE_ID, "status": "finished", "pre_commit": reviewed,
+              "rounds": [{"round": 1, "reviewed": True, "faults": []}]}
+    if recorded:
+        record["rounds"][0]["reviewed_commit"] = reviewed
+    root_runs = [
+        {"run": 1, "status": "failed", "candidate_sha": reviewed, "ran_at": "2026-12-05T10:00:00",
+         "repair": {"task": "TASK-ER-002", "succeeded": True, **({"after_commit": root_fix} if recorded else {})}},
+        {"run": 2, "status": "passed", "candidate_sha": root_fix, "ran_at": "2026-12-05T11:00:00", "repair": None},
+        {"run": 3, "status": "passed", "candidate_sha": second, "ran_at": "2026-12-05T13:00:00", "repair": None},
+    ]
+    attempts = [
+        {"attempt": 1, "candidate_sha": root_fix, "passed": False, "outcome": "failed",
+         "ran_at": "2026-12-05T11:30:00", **({"repair_after_commit": second} if recorded else {})},
+        {"attempt": 2, "candidate_sha": second, "passed": True, "outcome": "passed", "ran_at": "2026-12-05T13:30:00"},
+    ]
+    return record, root_runs, attempts, reviewed, [root_fix, first, second]
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["records since 5 December", "older records"])
+def test_a_root_check_repair_and_a_whole_feature_repair_are_each_named_with_their_commits(
+    tmp_path: Path, recorded: bool
+) -> None:
+    worktree = _repo(tmp_path / "wt")
+    record, root_runs, attempts, reviewed, commits = _checks_history(worktree, recorded)
+
+    found = end_review.unreviewed(record, root_runs, attempts, commits[-1], worktree)
+
+    assert found["from"] == reviewed and found["commits"] == commits
+    assert [(s["kind"], s["commits"]) for s in found["steps"]] == [
+        (end_review.ROOT_CHECK_REPAIR, commits[:1]),
+        (end_review.FEATURE_CHECK_REPAIR, commits[1:]),
+    ]
+    assert found["unexplained_commits"] == []
+    assert found["checks_passed"] == ["the root check", "the whole-feature check"]
+    assert found["sentence"] == (
+        "Not reviewed: after the last review, a repair after the root check failed and a repair after "
+        f"the whole-feature check failed changed 3 files in 3 commits ({reviewed[:8]} to {commits[-1][:8]}): "
+        "src/feature.py, src/lint.py, tests/test_feature.py. The root check and the whole-feature check "
+        "passed on the result, but no review has read these changes. Look at these files before approving."
+    )
+
+
+def test_a_commit_no_build_record_explains_is_counted(tmp_path: Path) -> None:
+    worktree = _repo(tmp_path / "wt")
+    reviewed = _git(worktree, "rev-parse", "HEAD")
+    _write(worktree, "src/stray.py", "x\n")
+    stray = _commit(worktree, "a commit no step made")
+    record = {"feature": FEATURE_ID, "status": "finished",
+              "rounds": [{"round": 1, "reviewed": True, "reviewed_commit": reviewed, "faults": []}]}
+
+    found = end_review.unreviewed(record, *_passed_at(stray), stray, worktree)
+
+    assert found["steps"] == [] and found["unexplained_commits"] == [stray]
+    assert found["sentence"].startswith(
+        "Not reviewed: after the last review, 1 commit no build record explains changed 1 file in 1 commit "
+        f"({reviewed[:8]} to {stray[:8]}): src/stray.py."
+    )
+
+
+def test_a_round_that_ran_out_of_time_names_the_repair_before_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worktree = _repo(tmp_path / "wt")
+    _answers(monkeypatch, [FAULT, TimeoutError("out of time")])
+    end_review.run_end_review(_orchestrator(tmp_path / "main", worktree), _feature(),
+                              SimpleNamespace(path=worktree), [])
+    head = _git(worktree, "rev-parse", "HEAD")
+    _private(worktree, *_passed_at(head))
+
+    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head)
+
+    assert found["sentence"].startswith(
+        "Not reviewed: after the last review, the end review's repair (the review after it ran out of "
+        "time) changed 1 file in 1 commit"
+    )
+
+
+def test_the_approved_part_of_an_unfinished_feature_says_no_review_read_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worktree = _repo(tmp_path / "wt")
+    base = _git(worktree, "rev-parse", "HEAD")
+    _write(worktree, "src/a.py", "a\n")
+    _commit(worktree, "task 1")
+    _write(worktree, "src/b.py", "b\n")
+    approved = _commit(worktree, "task 2")
+    _answers(monkeypatch, [])
+    end_review.run_end_review(_orchestrator(tmp_path / "main", worktree),
+                              _feature(statuses=["completed", "failed"]), SimpleNamespace(path=worktree), [])
+    _write(worktree, f".guardkit/autobuild/{FEATURE_ID}/feature_base.json",
+           json.dumps({"feature_base_commit": base}))
+
+    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, approved)
+
+    assert found["reviewed"] is False and found["from"] == base
+    assert found["sentence"] == (
+        "Not reviewed: no review has read this build as a whole, because the end review runs only when "
+        "every task finished. Neither the root check nor the whole-feature check ran on it. It changes "
+        f"2 files in 2 commits ({base[:8]} to {approved[:8]})."
+    )
+
+
+def test_more_than_twelve_files_are_counted_after_the_twelfth(tmp_path: Path) -> None:
+    worktree = _repo(tmp_path / "wt")
+    reviewed = _git(worktree, "rev-parse", "HEAD")
+    for n in range(14):
+        _write(worktree, f"src/f{n:02d}.py", "x\n")
+    head = _commit(worktree, "a wide repair")
+    record = {"feature": FEATURE_ID, "status": "finished", "pre_commit": reviewed,
+              "rounds": [{"round": 1, "reviewed": True, "faults": [], "reviewed_commit": reviewed}]}
+
+    found = end_review.unreviewed(record, *_passed_at(head), head, worktree)
+
+    assert "src/f11.py and 2 more. The root check" in found["sentence"]
+    assert "src/f12.py" not in found["sentence"]
+
+
+def test_without_an_end_review_record_nothing_is_claimed(tmp_path: Path) -> None:
+    worktree = _repo(tmp_path / "wt")
+    head = _git(worktree, "rev-parse", "HEAD")
+    assert end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head) is None
+    assert end_review.unreviewed(None, [], [], head, worktree) is None

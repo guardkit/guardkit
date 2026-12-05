@@ -83,6 +83,10 @@ LEFTOVERS_KEY = "review_leftovers"
 #: folder the runner exports.
 NOTES_RELATIVE_PATH = Path(".guardkit") / "autobuild-private" / "build_review_notes.json"
 
+#: The changes in the offered commit that no review read, with the card's sentence
+#: (``end_review.unreviewed``, 5 December 2026).
+UNREVIEWED_KEY = "unreviewed"
+
 #: How many notes the last look found no longer apply, and how many stay.
 RECHECKED_KEY = "rechecked"
 
@@ -987,7 +991,7 @@ def write_feature_notes(
     task_ids: Sequence[str],
     root: Path,
     last_look: Optional[Callable[[List[Dict[str, str]]], Any]] = None,
-    end_review_not_reviewed: Optional[str] = None,
+    unreviewed: Optional[Dict[str, Any]] = None,
 ) -> Optional[Path]:
     """Write what each task's final review left, at most ten in all. Never raises.
 
@@ -1001,9 +1005,10 @@ def write_feature_notes(
     are counted under ``rechecked``; the others stay. With no notes it is not
     called.
 
-    ``end_review_not_reviewed`` (``end_review.not_reviewed``) becomes the first note, after the
-    last look so it is never judged by it: the merge card then says the code was not reviewed as
-    a whole and why (23 November 2026).
+    ``unreviewed`` (``end_review.unreviewed``: the changes in the offered commit that no review
+    read, and the card's sentence about them) is written as it is under ``unreviewed``, after
+    the last look so it is never judged by it; Forge shows its sentence as written (5 December
+    2026). ``None`` writes nothing there.
     """
     try:
         from guardkit.orchestrator.paths import TaskArtifactPaths
@@ -1033,10 +1038,8 @@ def write_feature_notes(
             dropped = len(notes) - len(kept)
             record.update(notes=kept, total=total - dropped)
             record[RECHECKED_KEY] = {"still_true": len(kept), "no_longer_apply": dropped}
-        if end_review_not_reviewed:
-            first = {"pattern": "end review", "description": end_review_not_reviewed[:1].upper() + end_review_not_reviewed[1:]}
-            record["notes"] = [first] + list(record["notes"])[: MAX_LEFTOVERS - 1]
-            record["total"] = int(record["total"]) + 1
+        if unreviewed:
+            record[UNREVIEWED_KEY] = unreviewed
         path = Path(root) / NOTES_RELATIVE_PATH
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
@@ -1063,6 +1066,7 @@ __all__ = [
     "REPAIR_KEY",
     "REPAIR_TURN_ENV",
     "ReviewChange",
+    "UNREVIEWED_KEY",
     "VERDICT_LATER_TASKS_RULE",
     "build_last_look_prompt",
     "build_lookup_prompt",

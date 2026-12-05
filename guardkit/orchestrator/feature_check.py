@@ -231,6 +231,10 @@ class FeatureCheckAttempt:
     #: the raw container events of the interval. Evidence only; no outcome is
     #: read from it. Empty for an attempt that ran no command.
     run_evidence: Dict[str, Any] = field(default_factory=dict)
+    #: The commit after the repair this failed attempt started (5 December 2026), for the merge
+    #: card's list of changes no review read (``end_review.unreviewed``). ``None`` when no
+    #: repair followed; written only when set.
+    repair_after_commit: Optional[str] = None
     #: In memory only, never written by :meth:`to_dict` (13 October 2026):
     #: the fixed word for how this attempt failed (one of the
     #: ``FAILURE_KIND_*`` values; None when it did not fail) and the size of
@@ -277,7 +281,7 @@ class FeatureCheckAttempt:
     def to_dict(
         self, also_not_checked: Sequence[Dict[str, str]] = ()
     ) -> Dict[str, Any]:
-        return {
+        written = {
             "attempt": self.attempt,
             "command": self.command,
             "candidate_sha": self.candidate_sha,
@@ -299,6 +303,9 @@ class FeatureCheckAttempt:
             "ran_at": self.ran_at,
             "run_evidence": dict(self.run_evidence),
         }
+        if self.repair_after_commit:
+            written["repair_after_commit"] = self.repair_after_commit
+        return written
 
 
 @dataclass

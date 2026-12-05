@@ -350,9 +350,16 @@ def test_the_task_lookup_prompt_is_unchanged() -> None:
     assert all(build_review.MERGE_CHECK_RULE in p for p in prompts)
 
 
-# --- the end review's not-reviewed reason on the card (23 November 2026) ------------------------
+# --- what no review read, for the card (5 December 2026; 23 November 2026 before) ---------------
 
-def test_a_not_reviewed_reason_is_the_first_note_and_the_last_look_never_sees_it(tmp_path: Path) -> None:
+_UNREVIEWED = {
+    "reviewed": True, "from": "a" * 40, "to": "b" * 40, "commits": ["b" * 40],
+    "files": ["src/app.py"], "steps": [], "unexplained_commits": [], "checks_passed": [],
+    "sentence": "Not reviewed: after the last review, the end review's last repair changed 1 file.",
+}
+
+
+def test_what_no_review_read_is_written_beside_the_notes_and_the_last_look_never_sees_it(tmp_path: Path) -> None:
     _seed(tmp_path)
     seen: List[List[Dict[str, str]]] = []
 
@@ -360,28 +367,26 @@ def test_a_not_reviewed_reason_is_the_first_note_and_the_last_look_never_sees_it
         seen.append(list(notes))
         return None  # an unusable answer leaves the notes as they were
 
-    reason = "the finished feature was not reviewed as a whole, because the model server refused one of its calls"
     path = build_review.write_feature_notes(FEATURE, TASKS, tmp_path, last_look=look,
-                                            end_review_not_reviewed=reason)
+                                            unreviewed=_UNREVIEWED)
     record = json.loads(path.read_text())
 
-    assert record["notes"][0] == {"pattern": "end review", "description": reason[0].upper() + reason[1:]}
-    assert record["notes"][1:] == [{"task_id": t, **n} for t, left in NOTES.items() for n in left]
-    assert record["total"] == 4
-    assert all(n.get("pattern") != "end review" for n in seen[0])
+    assert record[build_review.UNREVIEWED_KEY] == _UNREVIEWED
+    # The notes are the tasks' own, as before: no "end review" note any more.
+    assert record["notes"] == [{"task_id": t, **n} for t, left in NOTES.items() for n in left]
+    assert record["total"] == 3
+    assert all("Not reviewed" not in str(n) for n in seen[0])
 
 
-def test_without_a_reason_the_notes_are_as_before(tmp_path: Path) -> None:
+def test_without_unreviewed_changes_the_notes_are_as_before(tmp_path: Path) -> None:
     _seed(tmp_path)
     before = _today(tmp_path)
-    path = build_review.write_feature_notes(FEATURE, TASKS, tmp_path, end_review_not_reviewed=None)
+    path = build_review.write_feature_notes(FEATURE, TASKS, tmp_path, unreviewed=None)
     assert path.read_bytes() == before
 
 
-def test_a_reason_with_no_task_notes_is_still_written(tmp_path: Path) -> None:
-    path = build_review.write_feature_notes(FEATURE, TASKS, tmp_path,
-                                            end_review_not_reviewed="the finished feature was not reviewed as a whole")
+def test_unreviewed_changes_with_no_task_notes_are_still_written(tmp_path: Path) -> None:
+    path = build_review.write_feature_notes(FEATURE, TASKS, tmp_path, unreviewed=_UNREVIEWED)
     record = json.loads(path.read_text())
-    assert record["notes"] == [{"pattern": "end review",
-                                "description": "The finished feature was not reviewed as a whole"}]
-    assert record["total"] == 1
+    assert record["notes"] == [] and record["total"] == 0
+    assert record[build_review.UNREVIEWED_KEY]["sentence"] == _UNREVIEWED["sentence"]

@@ -23,8 +23,10 @@ This is the code that was measured in the head-to-head (its arm 2), with its swi
   the build runs from: ``end_review.json`` (written after every step, so a resumed build carries
   on from it with the same two-round budget), ``pre_commit.txt`` (the commit before the review),
   ``review-N-answer.txt`` and ``repair-N-feedback.txt``. When the last round could not run, the
-  record's ``not_reviewed`` says why in plain words, and the merge card shows it among the build
-  reviewer's notes (23 November 2026). A round that ended with no answer, but whose findings
+  record's ``not_reviewed`` says why in plain words (23 November 2026). Each round records the
+  commit its review copied (``reviewed_commit``); :func:`unreviewed` compares the last one with
+  the commit the merge card offers and gives the card its sentence about every change no review
+  read (5 December 2026). A round that ended with no answer, but whose findings
   file (``.review-scratch/findings.txt`` in its copy) holds fault lines, takes those as its faults;
   the round then says ``faults_from: findings file`` and why it stopped (24 November 2026).
 """
@@ -138,12 +140,11 @@ def not_reviewed(record: Dict[str, Any]) -> Optional[str]:
     23 November 2026 (ai-transition docs/designs/end-review-refused-call-2026-11-23.md): two
     reviews refused by the model server left records saying only "finished", and the merge
     card said nothing. The status stays as it was (a resumed build still does not review
-    again); this reason goes on the merge card through the build reviewer's notes.
+    again).
 
-    24 November 2026: the same applies when the review ran out of rounds. Its last round found
-    faults and the repair after it was never reviewed (Go FEAT-63E9, TypeScript FEAT-3CCF,
-    Python FEAT-C62E and FEAT-0C0D, endings rows 56 and 65 to 68). Rich: "yes please do all
-    three".
+    5 December 2026: this reason stays in the end review's own record. The merge card's words
+    about what no review read come from :func:`unreviewed`, which also covers the end review's
+    last repair (the 24 November sentence) and the repairs after the project's checks.
     """
     rounds = record.get("rounds") or []
     error = record.get("error") if record.get("status") == "stopped by an error" else None
@@ -151,9 +152,6 @@ def not_reviewed(record: Dict[str, Any]) -> Optional[str]:
     if last is not None and last.get("error") and not last.get("reviewed"):
         error = last["error"]
     if not error:
-        if record.get("status") == "finished" and last is not None and last.get("repair"):
-            return (f"the last repair was not reviewed again, because the end review stops after "
-                    f"{len(rounds)} rounds (the project's checks run on it next)")
         return None
     answered = any(r.get("reviewed") for r in rounds)
     head = ("the repaired code was not reviewed again" if answered
@@ -170,6 +168,260 @@ def _git(worktree: Path, *args: str) -> Optional[str]:
     except (OSError, ValueError):
         return None
     return done.stdout if done.returncode == 0 else None
+
+
+# ---------------------------------------------------------------------------
+# What no review read, for the merge card (5 December 2026)
+# ---------------------------------------------------------------------------
+#
+# ai-transition docs/designs/merge-card-late-fixes-2026-12-05.md: in 25 of the 65 builds merged
+# from endings rows 64 to 142, commits reached the merged code after the last review that read
+# them: the end review's last repair, and repairs after the root check or the whole-feature
+# check failed. The card said nothing in 7 of them and too little in 5. One rule, from the
+# records and git alone, now gives both the list of those changes and the card's sentence.
+
+#: The card's sentence lists at most this many file names, then says how many more.
+UNREVIEWED_FILES_SHOWN = 12
+
+#: The kind of each step that can change the code after a review, as the list names it.
+END_REVIEW_REPAIR = "end review repair"
+ROOT_CHECK_REPAIR = "root check repair"
+FEATURE_CHECK_REPAIR = "whole-feature check repair"
+
+
+def _why(error: Any) -> str:
+    """What happened to a review that could not run, after "the end review" or "it"."""
+    reason = _plain_reason(str(error))
+    return reason[3:] if reason.startswith("it ") else f"could not run, because {reason}"
+
+
+def _reviewed_commits(record: Dict[str, Any]) -> List[Optional[str]]:
+    """The commit each round's review copied, by round.
+
+    The recorded ``reviewed_commit``; records written before 5 December 2026 do not have it,
+    and there round 1 copied the commit before the review and each later round the commit
+    after the previous round's repair.
+    """
+    rounds = record.get("rounds") or []
+    seen: List[Optional[str]] = []
+    for i, entry in enumerate(rounds):
+        commit = entry.get("reviewed_commit")
+        if not commit:
+            earlier = (rounds[i - 1].get("repair") or {}) if i else {}
+            commit = earlier.get("after_commit") if i else record.get("pre_commit")
+        seen.append(commit or None)
+    return seen
+
+
+def _end_review_steps(record: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Each end review repair, with the commit before it and after it."""
+    rounds = record.get("rounds") or []
+    seen = _reviewed_commits(record)
+    steps: List[Dict[str, Any]] = []
+    for i, entry in enumerate(rounds):
+        repair = entry.get("repair")
+        if not isinstance(repair, dict) or not repair.get("after_commit"):
+            continue
+        following = rounds[i + 1] if i + 1 < len(rounds) else None
+        if following is not None and following.get("error") and not following.get("reviewed"):
+            words = f"the end review's repair (the review after it {_why(following['error'])})"
+        elif following is None and record.get("status") == "finished":
+            words = f"the end review's last repair (it stops after {len(rounds)} rounds)"
+        else:
+            words = "the end review's repair"
+        steps.append({"kind": END_REVIEW_REPAIR, "step": words, "before": seen[i],
+                      "after": repair["after_commit"]})
+    return steps
+
+
+def _sha(value: Any) -> Optional[str]:
+    """A commit id, or ``None`` for anything else (a check that could not read HEAD says "unknown")."""
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{7,64}", value) else None
+
+
+def _check_steps(root_runs: List[Dict[str, Any]], feature_attempts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each repair after the root check or the whole-feature check, with its commits.
+
+    The commit after a repair is the one its record names (``repair.after_commit`` on a root
+    check run, ``repair_after_commit`` on a whole-feature attempt). Records written before 5
+    December 2026 do not name it; there it is the commit the next check run, of either kind,
+    ran on, because after every repair the root check runs next.
+    """
+    runs: List[Tuple[str, Dict[str, Any]]] = [("root", r) for r in root_runs if isinstance(r, dict)]
+    runs += [("feature", a) for a in feature_attempts if isinstance(a, dict)]
+    runs.sort(key=lambda item: str(item[1].get("ran_at") or ""))
+    steps: List[Dict[str, Any]] = []
+    for i, (kind, run) in enumerate(runs):
+        following = runs[i + 1][1].get("candidate_sha") if i + 1 < len(runs) else None
+        if kind == "root":
+            repair = run.get("repair")
+            if not isinstance(repair, dict):
+                continue
+            after = _sha(repair.get("after_commit")) or following
+            what = "failed" if run.get("status") == "failed" else "could not run"
+            steps.append({"kind": ROOT_CHECK_REPAIR, "step": f"a repair after the root check {what}",
+                          "before": run.get("candidate_sha"), "after": after})
+        elif not run.get("passed") and run.get("outcome") != "could_not_run":
+            after = _sha(run.get("repair_after_commit")) or following
+            if after:
+                steps.append({"kind": FEATURE_CHECK_REPAIR, "step": "a repair after the whole-feature check failed",
+                              "before": run.get("candidate_sha"), "after": after})
+    return steps
+
+
+def _commits(git_root: Path, start: Optional[str], end: str) -> Optional[List[str]]:
+    """The commits in ``start..end``, oldest first (all of ``end``'s history when ``start`` is
+    ``None``), or ``None`` when git cannot say."""
+    out = _git(git_root, "rev-list", "--reverse", f"{start}..{end}" if start else end)
+    return None if out is None else out.split()
+
+
+def _checks_words(root_runs: List[Dict[str, Any]], feature_attempts: List[Dict[str, Any]], offered: str) -> Tuple[List[str], str]:
+    """Which of the project's checks passed on ``offered`` (each one's last run is there and
+    passed), and the sentence that says so."""
+    def last(runs: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        runs = [r for r in runs if isinstance(r, dict)]
+        return runs[-1] if runs else None
+
+    root, feature = last(root_runs), last(feature_attempts)
+    at = {name: run for name, run in (("the root check", root), ("the whole-feature check", feature))
+          if run is not None and run.get("candidate_sha") == offered}
+    passed = [name for name, run in at.items()
+              if run.get("passed") is True or run.get("status") == "passed"]
+    if passed:
+        return passed, f"{' and '.join(passed)[:1].upper()}{' and '.join(passed)[1:]} passed on the result"
+    if at:
+        return passed, "Neither the root check nor the whole-feature check passed on it"
+    return passed, "Neither the root check nor the whole-feature check ran on it"
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def _joined(parts: List[str]) -> str:
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+
+def unreviewed(record: Optional[Dict[str, Any]], root_runs: List[Dict[str, Any]],
+               feature_attempts: List[Dict[str, Any]], offered: Optional[str], git_root: Path,
+               base: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Every change in the commit the card offers that no review read, and the card's sentence.
+
+    ``record`` is the end review's record, ``root_runs`` the root check's runs, and
+    ``feature_attempts`` the whole-feature check's attempts, as their records hold them;
+    ``offered`` is the commit the card offers (the finished head, or the approved part's head);
+    ``git_root`` a repository holding that history; ``base`` the feature's starting commit.
+
+    From the commit the last answered review copied to ``offered``, git gives the commits and
+    files. Each recorded repair whose commit after it lies in that range names its step; a
+    commit no step covers is counted as one no build record explains. When no review answered
+    (the approved part of an unfinished feature, or a first round that could not run), the range
+    starts at ``base``. The sentence is made from that list alone, so the card cannot say what
+    the records do not show. ``None`` when every change was reviewed, there is no end review
+    record (the per-task reviewer is back), or git cannot answer.
+    """
+    if not isinstance(record, dict) or not offered:
+        return None
+    rounds = record.get("rounds") or []
+    seen = _reviewed_commits(record)
+    answered = [i for i, entry in enumerate(rounds) if entry.get("reviewed")]
+    start = seen[answered[-1]] if answered else base
+    if answered and not start:
+        return None
+    commits = _commits(git_root, start, offered) if start else None
+    if answered and not commits:
+        # Nothing after the last review, or git cannot say: no claim either way.
+        return None
+    listed = _git(git_root, "diff", "--name-only", f"{start}...{offered}") if commits is not None else None
+    if answered and listed is None:
+        return None
+    files = None if listed is None else [line for line in listed.splitlines() if line.strip()]
+
+    in_range = set(commits or [])
+    steps: List[Dict[str, Any]] = []
+    covered: set = set()
+    for step in _end_review_steps(record) + _check_steps(root_runs, feature_attempts):
+        if step["after"] not in in_range:
+            continue
+        own = _commits(git_root, step["before"], step["after"]) if step["before"] else None
+        step = {**step, "commits": [c for c in (own or [step["after"]]) if c in in_range]}
+        covered.update(step["commits"])
+        steps.append(step)
+    unexplained = [c for c in commits or [] if c not in covered]
+    passed, checks = _checks_words(root_runs, feature_attempts, offered)
+
+    if answered:
+        counted: Dict[str, int] = {}
+        for step in steps:
+            counted[step["step"]] = counted.get(step["step"], 0) + 1
+        said = [words if n == 1 or not words.startswith("a repair ") else f"{n} repairs {words[len('a repair '):]}"
+                for words, n in counted.items()]
+        if unexplained:
+            said.append(f"{_plural(len(unexplained), 'commit')} no build record explains")
+        shown = files[:UNREVIEWED_FILES_SHOWN]
+        names = ", ".join(shown) + (f" and {len(files) - len(shown)} more" if len(files) > len(shown) else "")
+        sentence = (
+            f"Not reviewed: after the last review, {_joined(said)} changed {_plural(len(files), 'file')} "
+            f"in {_plural(len(commits), 'commit')} ({start[:8]} to {offered[:8]}): {names}. {checks}, "
+            f"{'but' if passed else 'and'} no review has read these changes. Look at these files before "
+            "approving."
+        )
+    else:
+        status = str(record.get("status") or "")
+        error = record.get("error") if status == "stopped by an error" else None
+        if rounds and rounds[0].get("error"):
+            error = rounds[0]["error"]
+        if status.startswith("skipped"):
+            why = "the end review runs only when every task finished"
+        elif error:
+            why = f"the end review {_why(error)}"
+        else:
+            why = "the end review ran no review round"
+        sentence = f"Not reviewed: no review has read this build as a whole, because {why}. {checks}."
+        if start and commits is not None and files is not None:
+            sentence += (f" It changes {_plural(len(files), 'file')} in {_plural(len(commits), 'commit')} "
+                         f"({start[:8]} to {offered[:8]}).")
+    return {
+        "reviewed": bool(answered), "from": start, "to": offered, "commits": commits,
+        "files": files, "steps": steps, "unexplained_commits": unexplained,
+        "checks_passed": passed, "sentence": sentence,
+    }
+
+
+def _read_record(path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def unreviewed_from_records(repo_root: Path, worktree_path: Path, feature_id: str,
+                            offered: Optional[str], git_root: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+    """:func:`unreviewed` from the build's own record files. Never raises.
+
+    The end review's record under ``repo_root``; the root check's and the whole-feature check's
+    records, and the feature's starting commit, under ``worktree_path``; git in ``git_root``
+    (the worktree when not given). A record written for another feature is not used.
+    """
+    try:
+        from guardkit.orchestrator.seam_checks import resolve_feature_base
+
+        record = _read_record(record_dir(Path(repo_root), feature_id) / "end_review.json")
+        if record is not None and record.get("feature") not in (None, feature_id):
+            record = None
+        private = Path(worktree_path) / ".guardkit" / "autobuild-private"
+        root = _read_record(private / "root_check.json") or {}
+        feature = _read_record(private / "feature_check.json") or {}
+        root_runs = root.get("runs") if root.get("feature_id") in (None, feature_id) else None
+        attempts = feature.get("attempts") if feature.get("feature") in (None, feature_id) else None
+        base = resolve_feature_base(Path(worktree_path), feature_id)
+        return unreviewed(record, list(root_runs or []), list(attempts or []), offered,
+                          Path(git_root or worktree_path), base)
+    except Exception as exc:  # noqa: BLE001 - the card's sentence never fails a build
+        logger.warning("What no review read could not be worked out: %s", exc)
+        return None
 
 
 def _request_from_history(worktree: Path, feature_id: str) -> Optional[Tuple[str, Dict[str, Any]]]:
@@ -485,8 +737,6 @@ def run_end_review(orchestrator: Any, feature: Any, worktree: Any, wave_results:
                 record["not_reviewed"] = reason
             else:
                 record.pop("not_reviewed", None)
-            # For the merge card: _finalize_phase hands it to the build reviewer's notes.
-            orchestrator._end_review_not_reviewed = reason
         except Exception as exc:  # noqa: BLE001 - a record never fails a build
             logger.warning("The end review's not-reviewed reason could not be worked out: %s", exc)
         try:
@@ -534,6 +784,8 @@ def _run(orchestrator: Any, feature: Any, worktree: Any, wave_results: List[Any]
         entry = rounds[round_number - 1]
         if not entry.get("reviewed"):
             logger.info("End review %s of feature %s", round_number, feature.id)
+            # The commit this review copies: what the merge card counts unreviewed changes from.
+            entry["reviewed_commit"] = _head(worktree_path)
             try:
                 reviewed = _review_once(orchestrator, feature, worktree, base, request, round_number,
                                         DEFAULT_REVIEW_SECONDS)

@@ -1880,6 +1880,13 @@ class AutoBuildOrchestrator:
         October 2026)."""
         return any(getattr(self, "_measured_check_failed", {}).values())
 
+    @property
+    def real_check_passed(self) -> bool:
+        """Whether the project's own tests ran and passed at their last
+        measurement (5 December 2026). Never measured is not a pass: a failed
+        task's retry keeps its first attempt's red tests unless this is set."""
+        return getattr(self, "_measured_check_failed", {}).get("tests") is False
+
     def _carry_measured_checks(
         self,
         independent: Optional["IndependentTestResult"],

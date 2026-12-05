@@ -281,6 +281,10 @@ class TaskExecutionResult:
     # records each check's measured result from the Coach's own evidence.
     # A failed task with this set withholds the approved part.
     real_check_failed: bool = False
+    # 5 December 2026: the task's tests ran and passed at their last
+    # measurement. A retry that fails again keeps the first attempt's
+    # ``real_check_failed`` unless this is set (``_retry_keeps_red``).
+    real_check_passed: bool = False
 
 
 @dataclass
@@ -432,6 +436,29 @@ def say_bootstrap_extras_unused(feature: Feature) -> Optional[str]:
     logger.warning(message)
     console.print(f"[yellow]\u26a0[/yellow] {message}")
     return message
+
+
+def _retry_keeps_red(
+    first: TaskExecutionResult, again: TaskExecutionResult
+) -> TaskExecutionResult:
+    """A failed task's retry result, keeping the first attempt's red tests.
+
+    The 24 October 2026 rule, restored on 5 December 2026 (ai-transition
+    docs/designs/factory-faults-1-2-2026-12-02.md, part a): the retry runs in
+    a fresh task runner whose memory of test results starts empty, so in
+    FEAT-DD93 a first attempt red on all five turns and a retry whose tests
+    "could not run" offered the approved part. A retry that fails again keeps
+    the first attempt's ``real_check_failed`` unless its own tests ran and
+    passed.
+    """
+    if (
+        again.success
+        or again.real_check_failed
+        or again.real_check_passed
+        or not first.real_check_failed
+    ):
+        return again
+    return replace(again, real_check_failed=True)
 
 
 class FeatureOrchestrator:
@@ -2216,6 +2243,7 @@ The detailed specifications are in the task markdown file.
                 )
             finally:
                 self._feature_check_repair_for_wave = None
+            attempt.repair_after_commit = feature_check_candidate_sha(Path(worktree.path))
             wave_results[-1] = wave_result
             last_wave = wave_result
             if self._wave_display:
@@ -2361,6 +2389,7 @@ The detailed specifications are in the task markdown file.
                 "task": last_task,
                 "seconds": round(time.monotonic() - started, 1),
                 "succeeded": bool(wave_result.all_succeeded),
+                "after_commit": feature_check_candidate_sha(Path(worktree.path)),
             }
             self._write_end_root_check_record(feature, worktree, runs)
             if not wave_result.all_succeeded:
@@ -4330,6 +4359,9 @@ The detailed specifications are in the task markdown file.
                 real_check_failed=(
                     not result.success and task_orchestrator.real_check_failed
                 ),
+                real_check_passed=bool(
+                    getattr(task_orchestrator, "real_check_passed", False)
+                ),
             )
 
         except (Exception, asyncio.CancelledError) as e:
@@ -4349,6 +4381,9 @@ The detailed specifications are in the task markdown file.
                 real_check_failed=bool(
                     task_orchestrator is not None
                     and task_orchestrator.real_check_failed
+                ),
+                real_check_passed=bool(
+                    getattr(task_orchestrator, "real_check_passed", False)
                 ),
             )
         finally:
@@ -4493,7 +4528,11 @@ The detailed specifications are in the task markdown file.
                 seed_feedback=feedback,
                 attempt=_FAILED_TASK_RETRY_ATTEMPT + number,
             )
-            latest.update({retried.task_id: retried for retried in again.results})
+            latest.update({
+                retried.task_id: _retry_keeps_red(latest[retried.task_id], retried)
+                if retried.task_id in latest else retried
+                for retried in again.results
+            })
 
         results = [latest[result.task_id] for result in wave_result.results]
         return replace(
@@ -4781,28 +4820,6 @@ The detailed specifications are in the task markdown file.
         # whole-feature record (21 September 2026). Never raises, and a build
         # is never failed by it.
         self._write_code_checks_summary(feature, worktree)
-        # What each task's final review left (the build reviewer design of 29
-        # October 2026), at most ten, beside it for the merge card. When every
-        # task completed, one last look checks them against the finished code
-        # first (Rich, 3 November 2026, decision 5; on since its replay kept
-        # every true note, build_review.LAST_LOOK_IN_BUILDS). Never raises, and
-        # a build is never failed by it.
-        from guardkit.orchestrator.build_review import LAST_LOOK_IN_BUILDS, write_feature_notes
-
-        write_feature_notes(
-            getattr(feature, "id", ""),
-            [str(getattr(task, "id", "") or "") for task in getattr(feature, "tasks", None) or []
-             if getattr(task, "id", None)],
-            Path(worktree.path),
-            last_look=(
-                self._last_look(feature, worktree)
-                if final_status == "completed" and LAST_LOOK_IN_BUILDS
-                else None
-            ),
-            # Set by end_review.run_end_review when the code that merges was not reviewed.
-            end_review_not_reviewed=getattr(self, "_end_review_not_reviewed", None),
-        )
-
         # When the whole-feature check failed during the wave phase, the
         # feature is already failed by its gate result — say WHY in the
         # result's own words rather than letting it read as a smoke gate.
@@ -4826,18 +4843,6 @@ The detailed specifications are in the task markdown file.
                 )
                 break
 
-        # Update feature
-        feature.status = final_status
-        feature.execution.completed_at = datetime.now().isoformat()
-        feature.execution.total_turns = total_turns
-        feature.execution.tasks_completed = tasks_completed
-        feature.execution.tasks_deferred = tasks_deferred
-        feature.execution.tasks_failed = tasks_failed
-        FeatureLoader.save_feature(feature, self.repo_root)
-
-        # Preserve worktree for human review
-        self._worktree_manager.preserve_on_failure(worktree)
-
         # A failed task that stopped with one plain sentence (an environment
         # gap: a tool the project declares is missing from the build
         # environment, 23 October 2026) gives the feature its reason, when no
@@ -4854,6 +4859,49 @@ The detailed specifications are in the task markdown file.
                 feature_check_error=feature_check_error,
             )
         )
+
+        # What each task's final review left (the build reviewer design of 29
+        # October 2026), at most ten, beside it for the merge card. When every
+        # task completed, one last look checks them against the finished code
+        # first (Rich, 3 November 2026, decision 5; on since its replay kept
+        # every true note, build_review.LAST_LOOK_IN_BUILDS). Beside them, the
+        # changes in the commit the card offers that no review read, and the
+        # card's sentence about them (5 December 2026). Never raises, and a
+        # build is never failed by it.
+        from guardkit.orchestrator import end_review as _end_review
+        from guardkit.orchestrator.build_review import LAST_LOOK_IN_BUILDS, write_feature_notes
+
+        offered = (
+            feature_check_candidate_sha(Path(worktree.path)) if success else approved_head
+        )
+        write_feature_notes(
+            getattr(feature, "id", ""),
+            [str(getattr(task, "id", "") or "") for task in getattr(feature, "tasks", None) or []
+             if getattr(task, "id", None)],
+            Path(worktree.path),
+            last_look=(
+                self._last_look(feature, worktree)
+                if final_status == "completed" and LAST_LOOK_IN_BUILDS
+                else None
+            ),
+            unreviewed=_end_review.unreviewed_from_records(
+                self.repo_root, Path(worktree.path), getattr(feature, "id", ""),
+                offered if offered and offered != "unknown" else None,
+            ),
+        )
+
+        # Update feature
+        feature.status = final_status
+        feature.execution.completed_at = datetime.now().isoformat()
+        feature.execution.total_turns = total_turns
+        feature.execution.tasks_completed = tasks_completed
+        feature.execution.tasks_deferred = tasks_deferred
+        feature.execution.tasks_failed = tasks_failed
+        FeatureLoader.save_feature(feature, self.repo_root)
+
+        # Preserve worktree for human review
+        self._worktree_manager.preserve_on_failure(worktree)
+
         # Display summary
         self._display_summary(feature, wave_results, worktree, final_status)
 
