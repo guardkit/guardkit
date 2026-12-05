@@ -892,6 +892,11 @@ def _check_environment(
 MODEL_URL_SETTING = "FACTORY_MODEL_URL"
 MODEL_NAME_SETTING = "FACTORY_MODEL_NAME"
 
+#: GuardKit's own setting naming the model group the check's calls use, when
+#: it should differ from the builder's (5 December 2026: a gateway group with
+#: thinking off, so the product's reads are not the builder's thinking calls).
+CHECK_MODEL_SETTING = "GUARDKIT_FEATURE_CHECK_MODEL"
+
 
 def factory_model_settings(
     model: Optional[str],
@@ -900,7 +905,8 @@ def factory_model_settings(
     """``FACTORY_MODEL_URL`` and ``FACTORY_MODEL_NAME`` for the check, or ``{}``.
 
     The address is ``OPENAI_BASE_URL`` from GuardKit's own environment, the
-    one the builder calls; the name is the builder's model, a bare alias or
+    one the builder calls; the name is ``GUARDKIT_FEATURE_CHECK_MODEL`` when
+    that is set, otherwise the builder's model, either way a bare alias or
     ``openai:<alias>``. Nothing is set when either is missing, when the model
     goes to another client, when the address carries a user name or password,
     or when its host is not a local seat (``m0_fence.is_local_seat_host``).
@@ -911,7 +917,7 @@ def factory_model_settings(
 
     source = os.environ if environ is None else environ
     url = (source.get("OPENAI_BASE_URL") or "").strip()
-    name = (model or "").strip()
+    name = (source.get(CHECK_MODEL_SETTING) or "").strip() or (model or "").strip()
     client, colon, alias = name.partition(":")
     if colon:
         if client.strip().lower() != "openai":
@@ -1223,6 +1229,7 @@ __all__ = [
     "FeatureCheckAttempt",
     "FeatureCheckDeclaration",
     "FeatureCheckOutcome",
+    "CHECK_MODEL_SETTING",
     "MODEL_NAME_SETTING",
     "MODEL_URL_SETTING",
     "build_feature_check_feedback",

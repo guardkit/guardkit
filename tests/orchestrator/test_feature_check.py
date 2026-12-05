@@ -426,6 +426,7 @@ def test_the_check_is_told_the_build_s_own_model(
     and the builder's model reach the check command, and no key does."""
     monkeypatch.setenv("OPENAI_BASE_URL", DOOR)
     monkeypatch.setenv("OPENAI_API_KEY", "not-for-the-check")
+    monkeypatch.delenv("GUARDKIT_FEATURE_CHECK_MODEL", raising=False)
     repo_root, worktree = _make_project(
         tmp_path, declaration=_declaration("sh qa/feature-check.sh")
     )
@@ -452,6 +453,7 @@ def test_with_no_model_named_the_check_is_told_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENAI_BASE_URL", DOOR)
+    monkeypatch.delenv("GUARDKIT_FEATURE_CHECK_MODEL", raising=False)
     repo_root, worktree = _make_project(
         tmp_path, declaration=_declaration("sh qa/feature-check.sh")
     )
@@ -484,6 +486,61 @@ def test_the_model_settings_are_given_only_for_a_local_model(
     monkeypatch.delenv("GUARDKIT_LOCAL_SEAT_HOSTS", raising=False)
     environ = {} if url is None else {"OPENAI_BASE_URL": url}
     assert feature_check.factory_model_settings(model, environ) == expected
+
+
+@pytest.mark.parametrize(
+    ("check_model", "builder_model", "url", "expected"),
+    [
+        # The setting names the check's group; the builder's model is not used.
+        ("product-check", "flash-next-t06", DOOR, {"FACTORY_MODEL_URL": DOOR, "FACTORY_MODEL_NAME": "product-check"}),
+        ("openai:product-check", "flash-next-t06", DOOR, {"FACTORY_MODEL_URL": DOOR, "FACTORY_MODEL_NAME": "product-check"}),
+        ("  product-check  ", None, DOOR, {"FACTORY_MODEL_URL": DOOR, "FACTORY_MODEL_NAME": "product-check"}),
+        # Empty or blank means unset: the builder's model, exactly as before.
+        ("", "flash-next-t06", DOOR, {"FACTORY_MODEL_URL": DOOR, "FACTORY_MODEL_NAME": "flash-next-t06"}),
+        ("   ", "openai:flash-next-t06", DOOR, {"FACTORY_MODEL_URL": DOOR, "FACTORY_MODEL_NAME": "flash-next-t06"}),
+        # The same fences hold for a name that came from the setting.
+        ("anthropic:claude", "flash-next-t06", DOOR, {}),
+        ("product-check", "flash-next-t06", None, {}),
+        ("product-check", "flash-next-t06", "https://api.openai.com/v1", {}),
+        ("product-check", "flash-next-t06", "http://user:pw@10.0.0.5:8080/v1", {}),
+    ],
+)
+def test_the_check_model_setting_names_the_check_s_group(
+    check_model: str,
+    builder_model: Optional[str],
+    url: Optional[str],
+    expected: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``GUARDKIT_FEATURE_CHECK_MODEL`` (5 December 2026) picks the group the
+    check's calls use; unset or blank, the builder's model is used as before."""
+    monkeypatch.delenv("GUARDKIT_LOCAL_SEAT_HOSTS", raising=False)
+    environ = {"GUARDKIT_FEATURE_CHECK_MODEL": check_model}
+    if url is not None:
+        environ["OPENAI_BASE_URL"] = url
+    assert feature_check.factory_model_settings(builder_model, environ) == expected
+
+
+def test_the_check_is_told_the_check_model_when_one_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the real build: with ``GUARDKIT_FEATURE_CHECK_MODEL`` in
+    GuardKit's environment, the check command sees that group, not the
+    builder's, at the builder's own address."""
+    monkeypatch.setenv("OPENAI_BASE_URL", DOOR)
+    monkeypatch.setenv("GUARDKIT_FEATURE_CHECK_MODEL", "product-check")
+    repo_root, worktree = _make_project(
+        tmp_path, declaration=_declaration("sh qa/feature-check.sh")
+    )
+    _write(worktree, "THE_FEATURE_IS_FIXED", "")
+    feature = _make_feature(worktree)
+    _run_build(
+        repo_root, worktree, feature, _WaveRecorder(worktree),
+        orchestrator_kwargs={"model": "flash-next-t06"},
+    )
+
+    stdout_tail = _receipt(worktree)["attempts"][0]["stdout_tail"]
+    assert f"model_url={DOOR} model_name=product-check" in stdout_tail
 
 
 def test_a_failing_check_re_enters_the_last_wave_once_then_fails_the_feature(
