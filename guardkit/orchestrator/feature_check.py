@@ -241,6 +241,12 @@ class FeatureCheckAttempt:
     stdout_lines: int = 0
     stderr_bytes: int = 0
     stderr_lines: int = 0
+    #: Where the instructions sent to the repair that followed this failed
+    #: attempt were saved (5 December 2026, check_repair_instructions):
+    #: ``feedback_file`` and, when masking changed them, ``feedback_masked``.
+    #: Written by :meth:`to_dict` as ``repair_feedback_file`` and
+    #: ``repair_feedback_masked``, only when set.
+    repair_instructions: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def resolved_outcome(self) -> str:
@@ -277,7 +283,7 @@ class FeatureCheckAttempt:
     def to_dict(
         self, also_not_checked: Sequence[Dict[str, str]] = ()
     ) -> Dict[str, Any]:
-        return {
+        written = {
             "attempt": self.attempt,
             "command": self.command,
             "candidate_sha": self.candidate_sha,
@@ -299,6 +305,9 @@ class FeatureCheckAttempt:
             "ran_at": self.ran_at,
             "run_evidence": dict(self.run_evidence),
         }
+        for key, value in (self.repair_instructions or {}).items():
+            written[f"repair_{key}"] = value
+        return written
 
 
 @dataclass

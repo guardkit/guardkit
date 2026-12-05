@@ -64,6 +64,11 @@ from guardkit.orchestrator.stale_test_attribution import (
     stale_test_notes,
 )
 from guardkit.orchestrator.repair_round import RepairRound, begin_repair_round
+from guardkit.orchestrator.check_repair_instructions import (
+    FEATURE_CHECK_REPAIRS,
+    ROOT_CHECK_REPAIRS,
+    save_sent_instructions,
+)
 from guardkit.orchestrator.feature_check import (
     FeatureCheckAttempt,
     FeatureCheckOutcome,
@@ -2213,6 +2218,13 @@ The detailed specifications are in the task markdown file.
             feedback = build_feature_check_feedback(
                 attempt, request_words=request_words, titles=titles
             )
+            # Saved as sent, the same text, and named in the failed attempt's
+            # record (5 December 2026). Never fails the repair.
+            saved_feedback = save_sent_instructions(
+                Path(worktree.path), FEATURE_CHECK_REPAIRS, feedback
+            )
+            if saved_feedback:
+                attempt.repair_instructions = saved_feedback
             console.print(
                 f"[yellow]↻ The whole-feature check failed[/yellow] — "
                 f"re-entering wave {wave_number} with the check's output as "
@@ -2378,9 +2390,15 @@ The detailed specifications are in the task markdown file.
                     "output as Player feedback.",
                     markup=True,
                 )
+            # The instructions are saved as they are sent, the same text (5
+            # December 2026, check_repair_instructions). Never fails the repair.
+            feedback = end_root_check_feedback(result)
+            saved_feedback = save_sent_instructions(
+                Path(worktree.path), ROOT_CHECK_REPAIRS, feedback
+            )
             started = time.monotonic()
             wave_result = repair_last_task(
-                self, feature, worktree, end_root_check_feedback(result),
+                self, feature, worktree, feedback,
                 _END_ROOT_CHECK_REPAIR_ATTEMPT + len(runs),
             )
             wave_results.append(wave_result)
@@ -2389,6 +2407,8 @@ The detailed specifications are in the task markdown file.
                 "seconds": round(time.monotonic() - started, 1),
                 "succeeded": bool(wave_result.all_succeeded),
             }
+            if saved_feedback:
+                runs[-1]["repair"].update(saved_feedback)
             self._write_end_root_check_record(feature, worktree, runs)
             if not wave_result.all_succeeded:
                 logger.error(
