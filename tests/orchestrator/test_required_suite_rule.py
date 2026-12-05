@@ -389,7 +389,13 @@ _UNRECOGNISED_RED_OUTPUT = (
 )
 
 
-def _run_primary_real_classifier(worktree: Path, *, wave_size: int, shares: bool):
+def _run_primary_real_classifier(
+    worktree: Path,
+    *,
+    wave_size: int,
+    shares: bool,
+    output: str = _UNRECOGNISED_RED_OUTPUT,
+):
     """``_invoke_coach_primary`` with the real classifier; only the test run is a seam."""
     orch = AutoBuildOrchestrator(
         repo_root=worktree,
@@ -400,7 +406,7 @@ def _run_primary_real_classifier(worktree: Path, *, wave_size: int, shares: bool
     )
     with patch.object(
         CoachValidator, "run_independent_tests",
-        return_value=_independent(_UNRECOGNISED_RED_OUTPUT, passed=False),
+        return_value=_independent(output, passed=False),
     ), patch.object(CoachValidator, "_is_docker_available", return_value=True):
         return orch._invoke_coach_primary(
             task_id=TASK_ID,
@@ -439,7 +445,9 @@ class TestNoConcurrentTaskLabelUnderTheCheckoutLock:
         assert result.report["decision"] == "feedback"
         issue = _persisted(wt)["issues"][0]
         assert issue["details"]["failure_class"] == "code"
-        assert "fix the code" in issue["description"]
+        # Nothing in the output is recognised, so since fault 3 part 2 the
+        # builder is told that, and to fix failing code or tests.
+        assert "if this task's code or tests fail, fix them" in issue["description"]
         assert "concurrent task" not in json.dumps(_persisted(wt))
 
     def test_tasks_that_really_share_the_working_copy_keep_the_label(
@@ -454,3 +462,100 @@ class TestNoConcurrentTaskLabelUnderTheCheckoutLock:
         issue = _persisted(wt)["issues"][0]
         assert issue["details"]["failure_class"] == "parallel_contention"
         assert "concurrent task" in issue["description"]
+
+
+# Fault 3 part 2 (5 December 2026). FEAT-FAD6 TASK-001: 13 tests really
+# failed, and a passing test's printed HTTP reply carried the product's own
+# error code "invalid_request", so the send-back said "looks environmental
+# (classified 'sdk_api_error'); do not change code for it".
+_PRODUCT_ERROR_CODE_IN_A_PASSING_TEST = (
+    "    agent_check_test.go:252: Got response:\n"
+    "        HTTP/1.1 400 Bad Request\n"
+    '          "code": "invalid_request",\n'
+    '          "message": "This request takes no body.",\n'
+    "--- PASS: TestAgentCheckRefusesARequestBody (0.01s)\n"
+    "--- FAIL: TestNoCopyOfTheCVSurvivesASuccessfulUploadAnywhereItWasWatched (0.30s)\n"
+    '    upload_test.go:88: settled as state "failed", want "completed"\n'
+    "FAIL\n"
+)
+
+# The factory's own sentence for a test run stopped at its time limit
+# (``CoachValidator.run_independent_tests``).
+_TIME_LIMIT_OUTPUT = (
+    "The tests of part apps/api (in apps/api) timed out: `npm test` did not "
+    "finish within its 300-second limit (test_timeout). A run that does not "
+    "finish is usually a hang, an endless loop or tests too slow for the "
+    "limit; make the tests finish within it."
+)
+
+
+class TestTheSendBackSaysOnlyWhatWasRecognised:
+    """Fault 3 part 2: the builder is not told a failure is environmental
+    because a product printed its own error code, nor told it is a code
+    defect when nothing in the output was recognised."""
+
+    def test_a_product_error_code_in_the_output_is_not_environmental(
+        self, tmp_path: Path
+    ) -> None:
+        wt = _git_worktree(tmp_path)
+        _write_results(wt, mode="task-work")
+
+        result = _run_primary_real_classifier(
+            wt, wave_size=1, shares=False,
+            output=_PRODUCT_ERROR_CODE_IN_A_PASSING_TEST,
+        )
+
+        assert result.report["decision"] == "feedback"
+        issue = _persisted(wt)["issues"][0]
+        assert issue["details"]["failure_class"] == "code"
+        assert "sdk_api_error" not in json.dumps(_persisted(wt))
+        assert "environmental" not in issue["description"]
+        assert "do not change code for it" not in issue["description"]
+        assert "No known cause was recognised" in issue["description"]
+
+    def test_unrecognised_output_names_the_causes_that_are_not_code(
+        self, tmp_path: Path
+    ) -> None:
+        wt = _git_worktree(tmp_path)
+        _write_results(wt, mode="task-work")
+
+        _run_primary_real_classifier(wt, wave_size=1, shares=False)
+
+        issue = _persisted(wt)["issues"][0]
+        assert issue["details"]["confidence"] == "n/a"
+        description = issue["description"]
+        assert "classified as a code defect" not in description
+        assert "leftover files, missing installed packages or tool cache files" in description
+        assert "without changing working product code" in description
+
+    def test_a_time_limit_keeps_its_own_instruction(self, tmp_path: Path) -> None:
+        wt = _git_worktree(tmp_path)
+        _write_results(wt, mode="task-work")
+
+        _run_primary_real_classifier(
+            wt, wave_size=1, shares=False, output=_TIME_LIMIT_OUTPUT
+        )
+
+        description = _persisted(wt)["issues"][0]["description"]
+        assert "make the tests finish within it" in description
+        guidance = description.split("Independent-test output")[0]
+        assert "time limit" not in guidance, (
+            "the unrecognised-cause sentence must not tell the builder to "
+            "report a time limit instead of making the tests finish"
+        )
+
+    def test_a_recognised_code_defect_keeps_its_words(self, tmp_path: Path) -> None:
+        wt = _git_worktree(tmp_path)
+        _write_results(wt, mode="task-work")
+
+        result = _run_primary(
+            wt,
+            task_type="feature",
+            independent=_independent(_RED_OUTPUT, passed=False),
+            failure_class="code",
+        )
+
+        assert result.report["decision"] == "feedback"
+        rationale = _persisted(wt)["rationale"]
+        assert "classified as a code defect: fix the code" in rationale
+        assert "No known cause was recognised" not in rationale

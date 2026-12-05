@@ -650,15 +650,6 @@ class CoachValidator:
         "redis.exceptions.ConnectionError",
     ]
 
-    # SDK API error patterns — the LLM backend rejected the request (wrong model
-    # name, invalid parameters, rate limits, etc.).  These are NOT code defects.
-    _SDK_API_ERROR_PATTERNS: List[str] = [
-        "SDK API error",
-        "invalid_request",
-        "invalid_request_error",
-        "AssistantMessage.error",
-    ]
-
     # Ambiguous infrastructure patterns (feedback only, not conditional approval)
     _INFRA_AMBIGUOUS: List[str] = [
         "ModuleNotFoundError",
@@ -2883,16 +2874,13 @@ class CoachValidator:
                     f" '{missing_module}' missing (no context) → ('infrastructure', 'ambiguous')"
                 )
                 return ("infrastructure", "ambiguous")
-        # Check SDK API error patterns BEFORE general infra patterns.
-        # These indicate the LLM backend rejected the request (wrong model name,
-        # rate limits, etc.) — not a Player code defect.
-        for pattern in self._SDK_API_ERROR_PATTERNS:
-            if pattern.lower() in output_lower:
-                logger.debug(
-                    f"[{self.task_id}] _classify_test_failure: SDK API error pattern"
-                    f" matched '{pattern}' → ('sdk_api_error', 'high')"
-                )
-                return ("sdk_api_error", "high")
+        # No "SDK API error" words (removed 5 December 2026, fault 3 part 2).
+        # They were added on 24 February 2026, when the factory ran its tests
+        # through a model session. This output is the project's own test
+        # command in a plain process, so a model error cannot appear in it,
+        # while "invalid_request" is a product's own error code: 21
+        # send-backs since 12 November were labelled environmental and told
+        # "do not change code" because a passing test printed it.
         # TASK-ABFIX-012: a HOST-SUBSTRATE gap (missing host tool) is
         # high-confidence infrastructure. Checked BEFORE the is_parallel
         # reclassification below so a substrate miss in a parallel wave is never

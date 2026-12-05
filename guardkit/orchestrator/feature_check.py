@@ -1144,10 +1144,14 @@ def build_feature_check_feedback(
 ) -> str:
     """Compose the Player-facing feedback for a failed whole-feature check.
 
-    Frames it as what it is: every task passed its own checks, and the feature
-    still does not do what was asked. So the words of the request and the
-    scenario titles are in the feedback, not only the output tail — a Player
-    told only "exit 1" will fix the command, not the feature.
+    The words of the request and the scenario titles are in the feedback, not
+    only the output tail: a Player told only "exit 1" will fix the command,
+    not the feature. The project's check covers the whole product, so the
+    feedback does not claim the failure is in this request's feature (5
+    December 2026, fault 3 part 2: in 4 of 17 retries since 12 November the
+    check failed on a feature the request never touched, and the old "the
+    parts are right ... fix the feature" led FEAT-050F's builder to change
+    product code its test-only request said stays as it is).
     """
     if attempt.timed_out:
         reason = "it timed out"
@@ -1159,11 +1163,13 @@ def build_feature_check_feedback(
     sections: List[str] = [
         "THE WHOLE-FEATURE CHECK FAILED.",
         "",
-        "Every task in this feature passed its own checks, and the check this "
-        "project declared for the finished feature still says no. That means "
-        "the parts are right and the thing the person asked for is not "
-        "working at the surface they use. Fix the feature, not the check: the "
-        "check is the project's, and you must not edit it.",
+        "Every task passed its own checks, but the project's check of the "
+        "finished product failed. That check covers the whole product, not "
+        "only this request. Compare its failing lines with what this request "
+        "asked for: if the failure is in what this request asked for, fix "
+        "that; if it is in behaviour the request did not ask to change, do "
+        "not change that code and say so in your report. The check is the "
+        "project's, and you must not edit it.",
         "",
         f"Check command:\n{attempt.command}",
         "",

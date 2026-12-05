@@ -749,6 +749,34 @@ def test_the_feedback_says_what_failed_and_what_was_asked_for() -> None:
     assert "must not edit it" in text
 
 
+def test_the_feedback_does_not_claim_the_parts_are_right() -> None:
+    """Fault 3 part 2 (5 December 2026): the project's check covers the whole
+    product. FEAT-050F, a test-only request, was told "the parts are right ...
+    fix the feature" when the check failed on another feature's CV read, and
+    its builder changed product code the request said stays as it is."""
+    attempt = FeatureCheckAttempt(
+        attempt=1,
+        command="sh qa/feature-check.sh",
+        candidate_sha="abc123",
+        passed=False,
+        exit_code=1,
+        stderr_tail="proposed the unchanged Leadership line as new",
+        failure_reason="exit=1, expected=0",
+    )
+    for words in (REQUEST_WORDS, ""):
+        text = build_feature_check_feedback(
+            attempt, request_words=words, titles=[SCENARIO_TITLE]
+        )
+        assert "the parts are right" not in text
+        assert "Fix the feature" not in text
+        assert "covers the whole product, not only this request" in text
+        assert "do not change that code and say so in your report" in text
+        assert "must not edit it" in text
+        assert "below" not in text.split("Check command:")[0], (
+            "the instruction must read correctly when no request words follow"
+        )
+
+
 def test_the_request_words_come_from_the_task_document_too(tmp_path: Path) -> None:
     _, worktree = _make_project(
         tmp_path, declaration=_declaration("sh qa/feature-check.sh")

@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 # itself is in ``details.failure_class``.
 REQUIRED_SUITE_FAILURE_CATEGORY = "independent_test_code_failure"
 
-_ENVIRONMENTAL_CLASSES = frozenset({"infrastructure", "sdk_api_error"})
+_ENVIRONMENTAL_CLASSES = frozenset({"infrastructure"})
 
 
 def ran_and_failed(independent_tests: Any) -> bool:
@@ -68,7 +68,20 @@ def ran_and_failed(independent_tests: Any) -> bool:
     return True
 
 
-def _guidance(failure_class: Optional[str]) -> str:
+def _guidance(failure_class: Optional[str], confidence: Optional[str] = None) -> str:
+    if failure_class == "code" and confidence == "n/a":
+        # Nothing in the output was recognised (5 December 2026, fault 3 part
+        # 2): of 70 such send-backs since 12 November at least 15 were not the
+        # task's code (missing installed packages, type-checker cache files,
+        # folders a cut-off run left behind), so the builder is not told it
+        # is a code defect. A time limit is left out of the list: the
+        # time-limit message already says to make the tests finish in time.
+        return (
+            "No known cause was recognised. Read the output: if this task's "
+            "code or tests fail, fix them; if it shows leftover files, missing "
+            "installed packages or tool cache files, clear that cause without "
+            "changing working product code, and say so in your report."
+        )
     if failure_class == "code":
         return (
             "The failure is classified as a code defect: fix the code or the "
@@ -127,7 +140,7 @@ def required_suite_override(
         "Independent test verification FAILED: the Coach's own run of the "
         f"tests of the parts this task changed ({command}) ran and reported "
         "failures. A task cannot be approved while the tests of a part it "
-        f"changed fail. {_guidance(failure_class)} Independent-test output "
+        f"changed fail. {_guidance(failure_class, confidence)} Independent-test output "
         "(tail): "
         f"{excerpt or '<empty>'}"
     )

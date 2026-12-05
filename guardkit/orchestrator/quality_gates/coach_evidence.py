@@ -103,7 +103,7 @@ class IndependentTestClassification:
     ----------
     failure_class : str
         One of ``"code"`` / ``"infrastructure"`` / ``"parallel_contention"`` /
-        ``"collection_error"`` / ``"sdk_api_error"`` (see
+        ``"collection_error"`` (see
         ``CoachValidator._classify_test_failure``). Used for the feedback
         words only; no class exempts a red required suite.
     confidence : str

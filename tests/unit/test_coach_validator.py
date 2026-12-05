@@ -593,51 +593,48 @@ class TestClassifyTestFailurePsycopg2:
 
 
 # ============================================================================
-# Test _classify_test_failure — SDK API error classification (TASK-FIX-d5e6)
+# Test _classify_test_failure — a product's own error words are not a model
+# error (fault 3 part 2, 5 December 2026)
 # ============================================================================
 
 
-class TestClassifyTestFailureSdkApiError:
-    """Tests for SDK API error pattern matching in _classify_test_failure.
-
-    Source: TASK-FIX-d5e6 — from TASK-REV-ED10.
+class TestClassifyTestFailureProductErrorWords:
+    """The "SDK API error" words (TASK-FIX-d5e6, February 2026) were removed:
+    the classified output is the project's own test command in a plain
+    process, never a model session, and "invalid_request" is the
+    career-assistant products' own error code. 21 send-backs since 12
+    November were labelled ``sdk_api_error`` for it, each a real failure or
+    plumbing, and none involved a model call.
     """
 
-    def test_sdk_api_error_classified_correctly(self, tmp_worktree):
-        """SDK API error: invalid_request → ('sdk_api_error', 'high')."""
+    @pytest.mark.parametrize(
+        "output",
+        [
+            # Go: a passing test prints the product's HTTP reply (FEAT-FAD6).
+            '    agent_check_test.go:252: Got response:\n'
+            '          "code": "invalid_request",\n'
+            "--- PASS: TestAgentCheckRefusesARequestBody (0.01s)\n"
+            "--- FAIL: TestNoCopyOfTheCVSurvives (0.30s)\n",
+            # TypeScript: a test title (FEAT-2479).
+            "  ✓ refuses a file over the lowered setting with invalid_request 400\n"
+            "  ✗ keeps the upload's folder (12 ms)\n",
+            # An API description's list of error codes.
+            "enum: [invalid_request, not_found, model_unavailable]\n"
+            "1 failed, 40 passed\n",
+            # The other two former words, printed by a product that uses a model SDK.
+            "AssistantMessage.error handled: shown to the user as a retry\n"
+            "SDK API error mapped to 502 in the stand-in\n"
+            "AssertionError: expected 5, got 3\n",
+        ],
+    )
+    def test_product_error_words_fall_through_to_code(self, tmp_worktree, output):
         validator = CoachValidator(str(tmp_worktree))
-        output = (
-            "Error: SDK API error: invalid_request\n"
-            "The model name is not valid for this endpoint.\n"
-        )
 
         result = validator._classify_test_failure(output)
 
-        assert result == ("sdk_api_error", "high"), (
-            f"Expected ('sdk_api_error', 'high'), got {result!r}. "
-            "SDK API error should be classified as sdk_api_error, not code."
-        )
-
-    def test_invalid_request_error_classified(self, tmp_worktree):
-        """invalid_request_error pattern → ('sdk_api_error', 'high')."""
-        validator = CoachValidator(str(tmp_worktree))
-        output = "anthropic.BadRequestError: invalid_request_error: model not found"
-
-        result = validator._classify_test_failure(output)
-
-        assert result == ("sdk_api_error", "high"), (
-            f"Expected ('sdk_api_error', 'high'), got {result!r}."
-        )
-
-    def test_assistant_message_error_classified(self, tmp_worktree):
-        """AssistantMessage.error pattern → ('sdk_api_error', 'high')."""
-        validator = CoachValidator(str(tmp_worktree))
-        output = "AssistantMessage.error: The request was rejected by the API"
-
-        result = validator._classify_test_failure(output)
-
-        assert result == ("sdk_api_error", "high"), (
-            f"Expected ('sdk_api_error', 'high'), got {result!r}."
+        assert result == ("code", "n/a"), (
+            f"Expected ('code', 'n/a'), got {result!r}: a product's own error "
+            "words must not make a real failure look environmental."
         )
 
     def test_unrelated_error_not_classified_as_sdk(self, tmp_worktree):
