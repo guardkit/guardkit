@@ -389,14 +389,14 @@ _UNRECOGNISED_RED_OUTPUT = (
 )
 
 
-def _run_primary_real_classifier(worktree: Path, *, wave_size: int, shares: Optional[bool]):
+def _run_primary_real_classifier(worktree: Path, *, wave_size: int, shares: bool):
     """``_invoke_coach_primary`` with the real classifier; only the test run is a seam."""
     orch = AutoBuildOrchestrator(
         repo_root=worktree,
         enable_pre_loop=False,
         agent_invoker=_approving_invoker(worktree),
         wave_size=wave_size,
-        shares_working_copy=bool(shares),
+        shares_working_copy=shares,
     )
     with patch.object(
         CoachValidator, "run_independent_tests",

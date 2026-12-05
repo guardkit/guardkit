@@ -5992,7 +5992,7 @@ class AutoBuildOrchestrator:
             # Whether another task changes this working copy at the same time
             # (the feature orchestrator's answer; never, under the checkout
             # lock). A failure is put down to a concurrent task only then.
-            shares_working_copy=getattr(self, "shares_working_copy", None),
+            shares_working_copy=self.shares_working_copy,
         )
 
         # Step 1: gather evidence bundle. Never falls back to validate() on
