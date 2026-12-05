@@ -803,6 +803,15 @@ def test_a_refused_review_says_the_feature_was_not_reviewed_and_why(
               "one of its calls")
     assert record["status"] == "finished"  # a resumed build still does not review again
     assert record["not_reviewed"] == reason
+    # The card (5 December 2026): no review read the feature, and why.
+    head = _git(worktree, "rev-parse", "HEAD")
+    _private(worktree, *_passed_at(head))
+    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={})
+    assert found["reviewed"] is False
+    assert found["sentence"].startswith(
+        "Not reviewed: no review has read this feature. The end review could not run, because the model "
+        "server refused one of its calls."
+    )
 
 
 def test_a_round_two_that_cannot_run_says_the_repair_was_not_reviewed_again(
@@ -817,6 +826,10 @@ def test_a_round_two_that_cannot_run_says_the_repair_was_not_reviewed_again(
     assert _record(tmp_path / "main")["not_reviewed"] == (
         "the repaired code was not reviewed again, because it ran out of time"
     )
+    head = _git(worktree, "rev-parse", "HEAD")
+    _private(worktree, *_passed_at(head))
+    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={})
+    assert "the repair after the end review's first round (the review after it ran out of time)" in found["sentence"]
 
 
 def test_a_last_repair_after_the_last_round_is_left_to_the_card_s_own_rule(
@@ -839,6 +852,10 @@ def test_a_last_repair_after_the_last_round_is_left_to_the_card_s_own_rule(
     assert "not_reviewed" not in record
     assert [r["reviewed_commit"] for r in record["rounds"]] == [
         start, record["rounds"][0]["repair"]["after_commit"]]
+    head = _git(worktree, "rev-parse", "HEAD")
+    _private(worktree, *_passed_at(head))
+    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={})
+    assert "the repair after the end review's second and last round" in found["sentence"]
 
 
 def test_a_repair_that_the_next_round_passes_has_no_not_reviewed_reason(
@@ -851,6 +868,9 @@ def test_a_repair_that_the_next_round_passes_has_no_not_reviewed_reason(
     end_review.run_end_review(orchestrator, _feature(), SimpleNamespace(path=worktree), [])
 
     assert "not_reviewed" not in _record(tmp_path / "main")
+    head = _git(worktree, "rev-parse", "HEAD")
+    _private(worktree, *_passed_at(head))
+    assert end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={}) is None
 
 
 def test_a_review_that_answers_has_no_not_reviewed_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -861,6 +881,9 @@ def test_a_review_that_answers_has_no_not_reviewed_reason(tmp_path: Path, monkey
     end_review.run_end_review(orchestrator, _feature(), SimpleNamespace(path=worktree), [])
 
     assert "not_reviewed" not in _record(tmp_path / "main")
+    head = _git(worktree, "rev-parse", "HEAD")
+    _private(worktree, *_passed_at(head))
+    assert end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={}) is None
 
 
 def test_a_skipped_review_has_no_not_reviewed_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -872,6 +895,13 @@ def test_a_skipped_review_has_no_not_reviewed_reason(tmp_path: Path, monkeypatch
                               SimpleNamespace(path=worktree), [])
 
     assert "not_reviewed" not in _record(tmp_path / "main")
+    # The card (5 December 2026): the approved part says no review read it.
+    head = _git(worktree, "rev-parse", "HEAD")
+    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={})
+    assert found["sentence"].startswith(
+        "Not reviewed: no review has read this code. The end review reads a feature only when every "
+        "task has finished, and here a task failed."
+    )
 
 
 # --- the tools match the instructions, and the review knows its time (24 November 2026) ----------
@@ -1066,12 +1096,14 @@ def test_the_clock_reaches_the_real_harness_for_the_end_review_only(
 # whole-feature check failed); the card said nothing in 7 and too little in 5.
 
 
-def _private(worktree: Path, root_runs: List[Dict[str, Any]], attempts: List[Dict[str, Any]]) -> None:
+def _private(worktree: Path, root_runs: List[Dict[str, Any]], attempts: List[Dict[str, Any]],
+             feature_status: str = "passed") -> None:
     """The root check's and the whole-feature check's records, where the build writes them."""
     folder = worktree / ".guardkit" / "autobuild-private"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "root_check.json").write_text(json.dumps({"feature_id": FEATURE_ID, "runs": root_runs}))
-    (folder / "feature_check.json").write_text(json.dumps({"feature": FEATURE_ID, "attempts": attempts}))
+    (folder / "feature_check.json").write_text(
+        json.dumps({"feature": FEATURE_ID, "status": feature_status, "attempts": attempts}))
 
 
 def _passed_at(commit: str, ran_at: str = "2026-12-05T10:00:00") -> tuple:
@@ -1091,18 +1123,33 @@ def test_two_rounds_with_faults_name_the_end_review_s_last_repair(
     head = _git(worktree, "rev-parse", "HEAD")
     _private(worktree, *_passed_at(head))
 
-    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head)
+    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={})
 
     assert found["from"] == reviewed and found["to"] == head
     assert found["commits"] == [head] and found["files"] == ["repair-2.txt"]
     assert [s["kind"] for s in found["steps"]] == [end_review.END_REVIEW_REPAIR]
     assert found["unexplained_commits"] == []
     assert found["sentence"] == (
-        "Not reviewed: after the last review, the end review's last repair (it stops after 2 rounds) "
-        f"changed 1 file in 1 commit ({reviewed[:8]} to {head[:8]}): repair-2.txt. The root check and "
-        "the whole-feature check passed on the result, but no review has read these changes. Look at "
-        "these files before approving."
+        "Not reviewed: 1 file changed after the end review last read this feature. One repair made the "
+        "changes: the repair after the end review's second and last round. The project's full check and "
+        "its check of the finished feature then passed, but no review has read the changes. The files: "
+        f"repair-2.txt. Commits {reviewed[:8]} to {head[:8]}."
     )
+
+
+def test_the_recorded_review_commits_agree_with_those_worked_out_for_older_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The records check can only exercise the older shape; on an ordinary build the two agree.
+    worktree = _repo(tmp_path / "wt")
+    _answers(monkeypatch, [FAULT, FAULT])
+    end_review.run_end_review(_orchestrator(tmp_path / "main", worktree), _feature(),
+                              SimpleNamespace(path=worktree), [])
+    record = _record(tmp_path / "main")
+    older = {**record, "rounds": [{k: v for k, v in r.items() if k != "reviewed_commit"} for r in record["rounds"]]}
+
+    assert end_review._reviewed_commits(record) == end_review._reviewed_commits(older)
+    assert all(end_review._reviewed_commits(record))
 
 
 def test_a_repair_the_next_round_reviewed_gives_no_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1113,7 +1160,7 @@ def test_a_repair_the_next_round_reviewed_gives_no_line(tmp_path: Path, monkeypa
     head = _git(worktree, "rev-parse", "HEAD")
     _private(worktree, *_passed_at(head))
 
-    assert end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head) is None
+    assert end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={}) is None
 
 
 def _checks_history(worktree: Path, recorded: bool) -> tuple:
@@ -1161,12 +1208,13 @@ def test_a_root_check_repair_and_a_whole_feature_repair_are_each_named_with_thei
         (end_review.FEATURE_CHECK_REPAIR, commits[1:]),
     ]
     assert found["unexplained_commits"] == []
-    assert found["checks_passed"] == ["the root check", "the whole-feature check"]
+    assert found["checks_passed"] == [end_review.FULL_CHECK, end_review.FEATURE_CHECK]
     assert found["sentence"] == (
-        "Not reviewed: after the last review, a repair after the root check failed and a repair after "
-        f"the whole-feature check failed changed 3 files in 3 commits ({reviewed[:8]} to {commits[-1][:8]}): "
-        "src/feature.py, src/lint.py, tests/test_feature.py. The root check and the whole-feature check "
-        "passed on the result, but no review has read these changes. Look at these files before approving."
+        "Not reviewed: 3 files changed after the end review last read this feature. Two repairs made the "
+        "changes: a repair after the project's full check failed, and a repair after the project's check of "
+        "the finished feature failed. The project's full check and its check of the finished feature then "
+        "passed, but no review has read the changes. The files: src/feature.py, src/lint.py, "
+        f"tests/test_feature.py. Commits {reviewed[:8]} to {commits[-1][:8]}."
     )
 
 
@@ -1182,9 +1230,28 @@ def test_a_commit_no_build_record_explains_is_counted(tmp_path: Path) -> None:
 
     assert found["steps"] == [] and found["unexplained_commits"] == [stray]
     assert found["sentence"].startswith(
-        "Not reviewed: after the last review, 1 commit no build record explains changed 1 file in 1 commit "
-        f"({reviewed[:8]} to {stray[:8]}): src/stray.py."
+        "Not reviewed: 1 file changed after the end review last read this feature. No build record "
+        "explains these commits. The project's full check"
     )
+
+
+def test_a_review_stopped_before_it_answered_still_counts_and_its_repair_says_so(tmp_path: Path) -> None:
+    worktree = _repo(tmp_path / "wt")
+    reviewed = _git(worktree, "rev-parse", "HEAD")
+    _write(worktree, "src/fix.py", "x\n")
+    repaired = _commit(worktree, "repair of the faults the review wrote down")
+    record = {"feature": FEATURE_ID, "status": "finished", "rounds": [
+        {"round": 1, "reviewed": True, "answered": True, "reviewed_commit": "0" * 40, "faults": [{}],
+         "repair": {"after_commit": "0" * 40}},
+        {"round": 2, "reviewed": True, "answered": False, "faults_from": "findings file",
+         "reviewed_commit": reviewed, "faults": [{}], "repair": {"after_commit": repaired}},
+    ]}
+
+    found = end_review.unreviewed(record, *_passed_at(repaired), repaired, worktree)
+
+    assert found["from"] == reviewed
+    assert ("One repair made the changes: the repair after the end review's second and last round (that "
+            "review was stopped before it finished, and the faults it had written down were repaired).") in found["sentence"]
 
 
 def test_a_round_that_ran_out_of_time_names_the_repair_before_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1195,12 +1262,16 @@ def test_a_round_that_ran_out_of_time_names_the_repair_before_it(tmp_path: Path,
     head = _git(worktree, "rev-parse", "HEAD")
     _private(worktree, *_passed_at(head))
 
-    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head)
+    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={})
 
     assert found["sentence"].startswith(
-        "Not reviewed: after the last review, the end review's repair (the review after it ran out of "
-        "time) changed 1 file in 1 commit"
+        "Not reviewed: 1 file changed after the end review last read this feature. One repair made the "
+        "changes: the repair after the end review's first round (the review after it ran out of time)."
     )
+
+
+def _feature_base(worktree: Path, base: str) -> None:
+    _write(worktree, f".guardkit/autobuild/{FEATURE_ID}/feature_base.json", json.dumps({"feature_base_commit": base}))
 
 
 def test_the_approved_part_of_an_unfinished_feature_says_no_review_read_it(
@@ -1215,17 +1286,53 @@ def test_the_approved_part_of_an_unfinished_feature_says_no_review_read_it(
     _answers(monkeypatch, [])
     end_review.run_end_review(_orchestrator(tmp_path / "main", worktree),
                               _feature(statuses=["completed", "failed"]), SimpleNamespace(path=worktree), [])
-    _write(worktree, f".guardkit/autobuild/{FEATURE_ID}/feature_base.json",
-           json.dumps({"feature_base_commit": base}))
+    _feature_base(worktree, base)
 
-    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, approved)
+    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, approved, env={})
 
     assert found["reviewed"] is False and found["from"] == base
     assert found["sentence"] == (
-        "Not reviewed: no review has read this build as a whole, because the end review runs only when "
-        "every task finished. Neither the root check nor the whole-feature check ran on it. It changes "
-        f"2 files in 2 commits ({base[:8]} to {approved[:8]})."
+        "Not reviewed: no review has read this code. The end review reads a feature only when every task "
+        f"has finished, and here a task failed. It changes 2 files in 2 commits ({base[:8]} to {approved[:8]}). "
+        "Neither the project's full check nor its check of the finished feature ran on it."
     )
+
+
+def test_a_finished_feature_whose_end_review_could_not_run_says_why_and_what_the_checks_did(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FEAT-2A16 (endings row 11): round 1 ran out of time, then both checks ran on the result.
+    worktree = _repo(tmp_path / "wt")
+    base = _git(worktree, "rev-parse", "HEAD")
+    _write(worktree, "src/a.py", "a\n")
+    finished = _commit(worktree, "the feature")
+    _answers(monkeypatch, [TimeoutError("out of time")])
+    end_review.run_end_review(_orchestrator(tmp_path / "main", worktree), _feature(),
+                              SimpleNamespace(path=worktree), [])
+    _feature_base(worktree, base)
+    _private(worktree, *_passed_at(finished))
+
+    found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, finished, env={})
+
+    assert found["sentence"] == (
+        "Not reviewed: no review has read this feature. The end review ran out of time. It changes 1 file "
+        f"in 1 commit ({base[:8]} to {finished[:8]}). The project's full check and its check of the finished "
+        "feature then passed."
+    )
+
+
+def test_a_project_with_no_whole_feature_check_is_said_plainly(tmp_path: Path) -> None:
+    worktree = _repo(tmp_path / "wt")
+    reviewed = _git(worktree, "rev-parse", "HEAD")
+    _write(worktree, "src/a.py", "a\n")
+    head = _commit(worktree, "a late commit")
+    record = {"feature": FEATURE_ID, "status": "finished",
+              "rounds": [{"round": 1, "reviewed": True, "reviewed_commit": reviewed, "faults": []}]}
+
+    found = end_review.unreviewed(record, _passed_at(head)[0], [], head, worktree, feature_declared=False)
+
+    assert ("The project's full check passed on the result. This project declares no check of the finished "
+            "feature. No review has read the changes.") in found["sentence"]
 
 
 def test_more_than_twelve_files_are_counted_after_the_twelfth(tmp_path: Path) -> None:
@@ -1239,12 +1346,40 @@ def test_more_than_twelve_files_are_counted_after_the_twelfth(tmp_path: Path) ->
 
     found = end_review.unreviewed(record, *_passed_at(head), head, worktree)
 
-    assert "src/f11.py and 2 more. The root check" in found["sentence"]
+    assert "src/f11.py, and 2 more. Commits" in found["sentence"]
     assert "src/f12.py" not in found["sentence"]
+
+
+def test_when_the_list_cannot_be_worked_out_the_card_says_so(tmp_path: Path) -> None:
+    worktree = _repo(tmp_path / "wt")
+    reviewed = _git(worktree, "rev-parse", "HEAD")
+    record = {"feature": FEATURE_ID, "status": "finished",
+              "rounds": [{"round": 1, "reviewed": True, "reviewed_commit": reviewed, "faults": []}]}
+
+    missing = end_review.unreviewed(record, [], [], "f" * 40, worktree)  # a commit git does not have
+    assert missing["sentence"] == end_review.COULD_NOT_WORK_OUT
+    assert "git could not list" in missing["error"]
+
+    out = end_review.record_dir(tmp_path / "main", FEATURE_ID)
+    out.mkdir(parents=True)
+    (out / "end_review.json").write_text("{ not json")
+    unreadable = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, reviewed, env={})
+    assert unreadable["sentence"] == end_review.COULD_NOT_WORK_OUT
+
+
+def test_with_the_per_task_reviewer_back_the_rule_stands_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worktree = _repo(tmp_path / "wt")
+    _answers(monkeypatch, [FAULT, FAULT])
+    end_review.run_end_review(_orchestrator(tmp_path / "main", worktree), _feature(),
+                              SimpleNamespace(path=worktree), [])
+    head = _git(worktree, "rev-parse", "HEAD")
+
+    assert end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head,
+                                              env={end_review.PER_TASK_REVIEW_ENV: "1"}) is None
 
 
 def test_without_an_end_review_record_nothing_is_claimed(tmp_path: Path) -> None:
     worktree = _repo(tmp_path / "wt")
     head = _git(worktree, "rev-parse", "HEAD")
-    assert end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head) is None
+    assert end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={}) is None
     assert end_review.unreviewed(None, [], [], head, worktree) is None

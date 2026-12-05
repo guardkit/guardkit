@@ -188,11 +188,26 @@ END_REVIEW_REPAIR = "end review repair"
 ROOT_CHECK_REPAIR = "root check repair"
 FEATURE_CHECK_REPAIR = "whole-feature check repair"
 
+#: The card's words for the two final checks (Forge's card already calls the second "the
+#: project's check of the finished feature"; GuardKit's own rule calls the first "the project's
+#: full check").
+FULL_CHECK = "the project's full check"
+FEATURE_CHECK = "the project's check of the finished feature"
+
+#: What the card says when the rule cannot work the list out; the log has the reason.
+COULD_NOT_WORK_OUT = "Not reviewed: the factory could not work out what changed after the last review."
+
+_ORDINALS = ("first", "second", "third", "fourth", "fifth")
+
 
 def _why(error: Any) -> str:
     """What happened to a review that could not run, after "the end review" or "it"."""
     reason = _plain_reason(str(error))
     return reason[3:] if reason.startswith("it ") else f"could not run, because {reason}"
+
+
+def _ordinal(number: int) -> str:
+    return _ORDINALS[number - 1] if 0 < number <= len(_ORDINALS) else f"number {number}"
 
 
 def _reviewed_commits(record: Dict[str, Any]) -> List[Optional[str]]:
@@ -223,12 +238,13 @@ def _end_review_steps(record: Dict[str, Any]) -> List[Dict[str, Any]]:
         if not isinstance(repair, dict) or not repair.get("after_commit"):
             continue
         following = rounds[i + 1] if i + 1 < len(rounds) else None
+        last = following is None and record.get("status") == "finished"
+        words = f"the repair after the end review's {_ordinal(i + 1)}{' and last' if last else ''} round"
         if following is not None and following.get("error") and not following.get("reviewed"):
-            words = f"the end review's repair (the review after it {_why(following['error'])})"
-        elif following is None and record.get("status") == "finished":
-            words = f"the end review's last repair (it stops after {len(rounds)} rounds)"
-        else:
-            words = "the end review's repair"
+            words += f" (the review after it {_why(following['error'])})"
+        elif entry.get("answered") is False:
+            # 24 November 2026: a review stopped before it answered keeps the faults it wrote down.
+            words += " (that review was stopped before it finished, and the faults it had written down were repaired)"
         steps.append({"kind": END_REVIEW_REPAIR, "step": words, "before": seen[i],
                       "after": repair["after_commit"]})
     return steps
@@ -259,12 +275,12 @@ def _check_steps(root_runs: List[Dict[str, Any]], feature_attempts: List[Dict[st
                 continue
             after = _sha(repair.get("after_commit")) or following
             what = "failed" if run.get("status") == "failed" else "could not run"
-            steps.append({"kind": ROOT_CHECK_REPAIR, "step": f"a repair after the root check {what}",
+            steps.append({"kind": ROOT_CHECK_REPAIR, "step": f"a repair after {FULL_CHECK} {what}",
                           "before": run.get("candidate_sha"), "after": after})
         elif not run.get("passed") and run.get("outcome") != "could_not_run":
             after = _sha(run.get("repair_after_commit")) or following
             if after:
-                steps.append({"kind": FEATURE_CHECK_REPAIR, "step": "a repair after the whole-feature check failed",
+                steps.append({"kind": FEATURE_CHECK_REPAIR, "step": f"a repair after {FEATURE_CHECK} failed",
                               "before": run.get("candidate_sha"), "after": after})
     return steps
 
@@ -276,23 +292,31 @@ def _commits(git_root: Path, start: Optional[str], end: str) -> Optional[List[st
     return None if out is None else out.split()
 
 
-def _checks_words(root_runs: List[Dict[str, Any]], feature_attempts: List[Dict[str, Any]], offered: str) -> Tuple[List[str], str]:
-    """Which of the project's checks passed on ``offered`` (each one's last run is there and
-    passed), and the sentence that says so."""
-    def last(runs: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def _checks_words(root_runs: List[Dict[str, Any]], feature_attempts: List[Dict[str, Any]], offered: str,
+                  feature_declared: bool) -> Tuple[List[str], List[str]]:
+    """Which of the project's two final checks passed on ``offered`` (its last run is there and
+    passed), and the card's short sentences about both."""
+    def state(runs: List[Dict[str, Any]]) -> str:
         runs = [r for r in runs if isinstance(r, dict)]
-        return runs[-1] if runs else None
+        if not runs or runs[-1].get("candidate_sha") != offered:
+            return "did not run"
+        last = runs[-1]
+        return "passed" if last.get("passed") is True or last.get("status") == "passed" else "did not pass"
 
-    root, feature = last(root_runs), last(feature_attempts)
-    at = {name: run for name, run in (("the root check", root), ("the whole-feature check", feature))
-          if run is not None and run.get("candidate_sha") == offered}
-    passed = [name for name, run in at.items()
-              if run.get("passed") is True or run.get("status") == "passed"]
-    if passed:
-        return passed, f"{' and '.join(passed)[:1].upper()}{' and '.join(passed)[1:]} passed on the result"
-    if at:
-        return passed, "Neither the root check nor the whole-feature check passed on it"
-    return passed, "Neither the root check nor the whole-feature check ran on it"
+    full, feature = state(root_runs), state(feature_attempts) if feature_declared else "not declared"
+    passed = [name for name, said in ((FULL_CHECK, full), (FEATURE_CHECK, feature)) if said == "passed"]
+    if full == feature == "passed":
+        return passed, [f"{FULL_CHECK[:1].upper()}{FULL_CHECK[1:]} and its check of the finished feature then passed"]
+    if full == feature == "did not run":
+        return passed, [f"Neither {FULL_CHECK} nor its check of the finished feature ran on it"]
+    words = [f"{FULL_CHECK[:1].upper()}{FULL_CHECK[1:]} {full} on the result"]
+    words.append("This project declares no check of the finished feature" if feature == "not declared"
+                 else f"{FEATURE_CHECK[:1].upper()}{FEATURE_CHECK[1:]} {feature} on the result")
+    return passed, words
+
+
+def _count_word(count: int) -> str:
+    return ("One", "Two", "Three", "Four", "Five")[count - 1] if 0 < count <= 5 else str(count)
 
 
 def _plural(count: int, noun: str) -> str:
@@ -300,26 +324,51 @@ def _plural(count: int, noun: str) -> str:
 
 
 def _joined(parts: List[str]) -> str:
-    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])}, and {parts[-1]}"
+
+
+def _repairs_words(steps: List[Dict[str, Any]], unexplained: List[str], commits: List[str], some: bool) -> List[str]:
+    """The card's sentences naming the repairs inside the range, and the commits no record explains."""
+    counted: Dict[str, int] = {}
+    for step in steps:
+        counted[step["step"]] = counted.get(step["step"], 0) + 1
+    named = [words if n == 1 or not words.startswith("a repair ") else f"{n} repairs {words[len('a repair '):]}"
+             for words, n in counted.items()]
+    said: List[str] = []
+    if steps:
+        count = "One repair" if len(steps) == 1 else f"{_count_word(len(steps))} repairs"
+        said.append(f"{count} made {'some of ' if some else ''}the changes: {_joined(named)}.")
+    if unexplained:
+        said.append(f"No build record explains {len(unexplained)} of the {len(commits)} commits."
+                    if len(unexplained) < len(commits) else "No build record explains these commits.")
+    return said
+
+
+def _could_not(reason: str) -> Dict[str, Any]:
+    logger.warning("What no review read could not be worked out: %s", reason)
+    return {"reviewed": None, "error": reason, "sentence": COULD_NOT_WORK_OUT}
 
 
 def unreviewed(record: Optional[Dict[str, Any]], root_runs: List[Dict[str, Any]],
                feature_attempts: List[Dict[str, Any]], offered: Optional[str], git_root: Path,
-               base: Optional[str] = None) -> Optional[Dict[str, Any]]:
+               base: Optional[str] = None, feature_declared: bool = True) -> Optional[Dict[str, Any]]:
     """Every change in the commit the card offers that no review read, and the card's sentence.
 
     ``record`` is the end review's record, ``root_runs`` the root check's runs, and
     ``feature_attempts`` the whole-feature check's attempts, as their records hold them;
     ``offered`` is the commit the card offers (the finished head, or the approved part's head);
-    ``git_root`` a repository holding that history; ``base`` the feature's starting commit.
+    ``git_root`` a repository holding that history; ``base`` the feature's starting commit;
+    ``feature_declared`` False when the project declares no whole-feature check.
 
-    From the commit the last answered review copied to ``offered``, git gives the commits and
+    From the commit the last reviewed round copied (a round whose review stopped before it
+    answered still counts, as its faults were kept) to ``offered``, git gives the commits and
     files. Each recorded repair whose commit after it lies in that range names its step; a
-    commit no step covers is counted as one no build record explains. When no review answered
-    (the approved part of an unfinished feature, or a first round that could not run), the range
-    starts at ``base``. The sentence is made from that list alone, so the card cannot say what
-    the records do not show. ``None`` when every change was reviewed, there is no end review
-    record (the per-task reviewer is back), or git cannot answer.
+    commit no step covers is counted as one no build record explains. When no round was
+    reviewed (the approved part of an unfinished feature, or an end review that could not run),
+    the range starts at ``base``. The sentence is made from that list alone, so the card cannot
+    say what the records do not show. ``None`` when every change was reviewed or there is no
+    end review record; when git cannot answer, the sentence says the factory could not work it
+    out.
     """
     if not isinstance(record, dict) or not offered:
         return None
@@ -327,18 +376,20 @@ def unreviewed(record: Optional[Dict[str, Any]], root_runs: List[Dict[str, Any]]
     seen = _reviewed_commits(record)
     answered = [i for i, entry in enumerate(rounds) if entry.get("reviewed")]
     start = seen[answered[-1]] if answered else base
-    if answered and not start:
-        return None
-    commits = _commits(git_root, start, offered) if start else None
+    if not start:
+        return _could_not("the commit the last review read is not recorded" if answered
+                          else "the feature's starting commit is not known")
+    commits = _commits(git_root, start, offered)
+    if commits is None:
+        return _could_not(f"git could not list the commits from {start[:12]} to {offered[:12]}")
     if answered and not commits:
-        # Nothing after the last review, or git cannot say: no claim either way.
         return None
-    listed = _git(git_root, "diff", "--name-only", f"{start}...{offered}") if commits is not None else None
-    if answered and listed is None:
-        return None
-    files = None if listed is None else [line for line in listed.splitlines() if line.strip()]
+    listed = _git(git_root, "diff", "--name-only", f"{start}...{offered}")
+    if listed is None:
+        return _could_not(f"git could not list the files changed from {start[:12]} to {offered[:12]}")
+    files = [line for line in listed.splitlines() if line.strip()]
 
-    in_range = set(commits or [])
+    in_range = set(commits)
     steps: List[Dict[str, Any]] = []
     covered: set = set()
     for step in _end_review_steps(record) + _check_steps(root_runs, feature_attempts):
@@ -348,63 +399,72 @@ def unreviewed(record: Optional[Dict[str, Any]], root_runs: List[Dict[str, Any]]
         step = {**step, "commits": [c for c in (own or [step["after"]]) if c in in_range]}
         covered.update(step["commits"])
         steps.append(step)
-    unexplained = [c for c in commits or [] if c not in covered]
-    passed, checks = _checks_words(root_runs, feature_attempts, offered)
+    unexplained = [c for c in commits if c not in covered]
+    passed, checks = _checks_words(root_runs, feature_attempts, offered, feature_declared)
+    span = f"{start[:8]} to {offered[:8]}"
 
     if answered:
-        counted: Dict[str, int] = {}
-        for step in steps:
-            counted[step["step"]] = counted.get(step["step"], 0) + 1
-        said = [words if n == 1 or not words.startswith("a repair ") else f"{n} repairs {words[len('a repair '):]}"
-                for words, n in counted.items()]
-        if unexplained:
-            said.append(f"{_plural(len(unexplained), 'commit')} no build record explains")
         shown = files[:UNREVIEWED_FILES_SHOWN]
-        names = ", ".join(shown) + (f" and {len(files) - len(shown)} more" if len(files) > len(shown) else "")
-        sentence = (
-            f"Not reviewed: after the last review, {_joined(said)} changed {_plural(len(files), 'file')} "
-            f"in {_plural(len(commits), 'commit')} ({start[:8]} to {offered[:8]}): {names}. {checks}, "
-            f"{'but' if passed else 'and'} no review has read these changes. Look at these files before "
-            "approving."
-        )
+        names = ", ".join(shown) + (f", and {len(files) - len(shown)} more" if len(files) > len(shown) else "")
+        if len(checks) == 1 and passed:
+            checked = [f"{checks[0]}, but no review has read the changes."]
+        else:
+            checked = [f"{c}." for c in checks] + ["No review has read the changes."]
+        said = [f"Not reviewed: {_plural(len(files), 'file')} changed after the end review last read this feature."]
+        said += _repairs_words(steps, unexplained, commits, some=False)
+        said += checked
+        said += [f"The files: {names}.", f"Commits {span}."]
     else:
         status = str(record.get("status") or "")
         error = record.get("error") if status == "stopped by an error" else None
         if rounds and rounds[0].get("error"):
             error = rounds[0]["error"]
         if status.startswith("skipped"):
-            why = "the end review runs only when every task finished"
+            said = ["Not reviewed: no review has read this code.",
+                    "The end review reads a feature only when every task has finished, and here a task failed."]
         elif error:
-            why = f"the end review {_why(error)}"
+            said = ["Not reviewed: no review has read this feature.", f"The end review {_why(error)}."]
         else:
-            why = "the end review ran no review round"
-        sentence = f"Not reviewed: no review has read this build as a whole, because {why}. {checks}."
-        if start and commits is not None and files is not None:
-            sentence += (f" It changes {_plural(len(files), 'file')} in {_plural(len(commits), 'commit')} "
-                         f"({start[:8]} to {offered[:8]}).")
+            said = ["Not reviewed: no review has read this feature.", "The end review ran no review round."]
+        said.append(f"It changes {_plural(len(files), 'file')} in {_plural(len(commits), 'commit')} ({span}).")
+        said += _repairs_words(steps, [], commits, some=True)
+        said += [f"{c}." for c in checks]
     return {
         "reviewed": bool(answered), "from": start, "to": offered, "commits": commits,
         "files": files, "steps": steps, "unexplained_commits": unexplained,
-        "checks_passed": passed, "sentence": sentence,
+        "checks_passed": passed, "sentence": " ".join(said),
     }
 
 
 def _read_record(path: Path) -> Optional[Dict[str, Any]]:
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    """A record file as a dictionary; ``None`` when it is not there; raises ``ValueError`` when
+    it is there but cannot be read."""
+    path = Path(path)
+    if not path.exists():
         return None
-    return data if isinstance(data, dict) else None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path.name} could not be read ({type(exc).__name__})") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} is not a record")
+    return data
 
 
 def unreviewed_from_records(repo_root: Path, worktree_path: Path, feature_id: str,
-                            offered: Optional[str], git_root: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+                            offered: Optional[str], git_root: Optional[Path] = None,
+                            env: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
     """:func:`unreviewed` from the build's own record files. Never raises.
 
     The end review's record under ``repo_root``; the root check's and the whole-feature check's
     records, and the feature's starting commit, under ``worktree_path``; git in ``git_root``
-    (the worktree when not given). A record written for another feature is not used.
+    (the worktree when not given). A record written for another feature is not used. With the
+    end review switched off (``GUARDKIT_PER_TASK_REVIEW``) it says nothing: the per-task
+    reviewer reads every turn, repair turns included. A record that is there but cannot be read
+    gives the sentence that the factory could not work it out.
     """
+    if not enabled(env):
+        return None
     try:
         from guardkit.orchestrator.seam_checks import resolve_feature_base
 
@@ -415,13 +475,14 @@ def unreviewed_from_records(repo_root: Path, worktree_path: Path, feature_id: st
         root = _read_record(private / "root_check.json") or {}
         feature = _read_record(private / "feature_check.json") or {}
         root_runs = root.get("runs") if root.get("feature_id") in (None, feature_id) else None
-        attempts = feature.get("attempts") if feature.get("feature") in (None, feature_id) else None
+        mine = feature.get("feature") in (None, feature_id)
+        attempts = feature.get("attempts") if mine else None
         base = resolve_feature_base(Path(worktree_path), feature_id)
         return unreviewed(record, list(root_runs or []), list(attempts or []), offered,
-                          Path(git_root or worktree_path), base)
+                          Path(git_root or worktree_path), base,
+                          feature_declared=not (mine and feature.get("status") == "not_declared"))
     except Exception as exc:  # noqa: BLE001 - the card's sentence never fails a build
-        logger.warning("What no review read could not be worked out: %s", exc)
-        return None
+        return _could_not(f"{type(exc).__name__}: {exc}")
 
 
 def _request_from_history(worktree: Path, feature_id: str) -> Optional[Tuple[str, Dict[str, Any]]]:
