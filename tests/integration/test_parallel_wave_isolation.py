@@ -128,6 +128,43 @@ class TestParallelClassificationIntegration:
         assert failure_class == "parallel_contention"
         assert confidence == "high"
 
+    def test_a_wave_whose_tasks_do_not_share_the_working_copy_is_not_parallel(self, tmp_path):
+        """5 December 2026 (fault 3): under the checkout lock the build loop
+        says the tasks do not share the working copy, so a wave of three is
+        not parallel and an unmatched failure is a code failure."""
+        validator = CoachValidator(
+            worktree_path=str(tmp_path),
+            task_id="TASK-PAR-001",
+            test_command="pytest tests/ -v",
+            wave_size=3,
+            shares_working_copy=False,
+        )
+        assert validator.is_parallel is False
+        assert validator._classify_test_failure(
+            "FAILED: tests/test_feature.py::test_something - ValueError: custom error"
+        ) == ("code", "n/a")
+        assert validator._classify_test_failure("") == ("code", "n/a")
+
+    def test_a_wave_whose_tasks_share_the_working_copy_is_parallel(self, tmp_path):
+        validator = CoachValidator(
+            worktree_path=str(tmp_path),
+            task_id="TASK-PAR-001",
+            test_command="pytest tests/ -v",
+            wave_size=3,
+            shares_working_copy=True,
+        )
+        assert validator.is_parallel is True
+        assert validator._classify_test_failure(
+            "FAILED: tests/test_feature.py::test_something - ValueError: custom error"
+        ) == ("parallel_contention", "high")
+
+    def test_one_task_is_never_parallel_whatever_it_is_told(self, tmp_path):
+        validator = CoachValidator(
+            worktree_path=str(tmp_path), task_id="TASK-PAR-001",
+            wave_size=1, shares_working_copy=True,
+        )
+        assert validator.is_parallel is False
+
     def test_serial_task_classifies_unmatched_failure_as_code(self, tmp_path):
         """
         Verify that in serial execution (wave_size=1), the same unmatched

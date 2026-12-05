@@ -734,6 +734,7 @@ class CoachValidator:
         toolchain: Optional["ToolchainDeclaration"] = None,  # TS-lane D.1b
         baseline_commit: Optional[str] = None,  # the task's starting commit
         evidence_baselines: Optional[Dict[str, Optional[str]]] = None,
+        shares_working_copy: Optional[bool] = None,
     ):
         """
         Initialize CoachValidator.
@@ -787,6 +788,14 @@ class CoachValidator:
             changed since it is tested; one whose starting commit is not
             known, or whose changes git cannot list, is tested too, since it
             cannot be shown to be unchanged (31 October 2026).
+        shares_working_copy : Optional[bool]
+            Whether another task changes this working copy at the same time as
+            this one. The build loop passes its own answer (5 December 2026):
+            since 24 October every task holds the checkout lock for its whole
+            run, so it is False there, and a failure is never put down to a
+            concurrent task (39 such send-backs told the builder not to fix
+            real failures). ``None`` (callers that do not know) keeps the old
+            reading, a wave of more than one task.
         """
         self.worktree_path = Path(worktree_path)
         self.test_command = test_command
@@ -860,6 +869,9 @@ class CoachValidator:
         # started the round. None on every other turn -> nothing runs.
         self.feature_check_repair: Optional[Any] = feature_check_repair
         self.wave_size = max(1, int(wave_size))
+        self.shares_working_copy: Optional[bool] = (
+            None if shares_working_copy is None else bool(shares_working_copy)
+        )
         # TASK-DIAG-F4A2: Turn number for sdk_debug preservation paths.
         # Default 1 keeps backwards-compat for callers that don't pass it.
         self._turn = max(1, int(turn))
@@ -886,8 +898,13 @@ class CoachValidator:
 
     @property
     def is_parallel(self) -> bool:
-        """Return True when this Coach is running in a parallel wave (wave_size > 1)."""
-        return self.wave_size > 1
+        """Whether another task can have changed this working copy during this
+        task's run: a wave of more than one task whose tasks really share the
+        working copy. When the caller does not say (``shares_working_copy`` is
+        None), a wave of more than one task counts, as before."""
+        if self.shares_working_copy is None:
+            return self.wave_size > 1
+        return self.wave_size > 1 and self.shares_working_copy
 
     def _resolve_task_type(self, task: Dict[str, Any]) -> TaskType:
         """

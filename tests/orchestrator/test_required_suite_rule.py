@@ -379,3 +379,78 @@ class TestPrimaryPositiveControls:
         rationale = _persisted(wt)["rationale"]
         assert "could not import or collect" in rationale
         assert "do not change code for it" not in rationale
+
+
+# A failure no pattern recognises: only whether another task shared the
+# working copy decides its label.
+_UNRECOGNISED_RED_OUTPUT = (
+    "FAILED tests/test_feature.py::test_something - ValueError: custom error\n"
+    "1 failed, 40 passed in 3.10s\n"
+)
+
+
+def _run_primary_real_classifier(worktree: Path, *, wave_size: int, shares: Optional[bool]):
+    """``_invoke_coach_primary`` with the real classifier; only the test run is a seam."""
+    orch = AutoBuildOrchestrator(
+        repo_root=worktree,
+        enable_pre_loop=False,
+        agent_invoker=_approving_invoker(worktree),
+        wave_size=wave_size,
+        shares_working_copy=bool(shares),
+    )
+    with patch.object(
+        CoachValidator, "run_independent_tests",
+        return_value=_independent(_UNRECOGNISED_RED_OUTPUT, passed=False),
+    ), patch.object(CoachValidator, "_is_docker_available", return_value=True):
+        return orch._invoke_coach_primary(
+            task_id=TASK_ID,
+            turn=1,
+            requirements="Read the database URL from settings.",
+            player_report={"task_id": TASK_ID, "files_modified": ["src/settings.py"]},
+            worktree=_Worktree(worktree),
+            acceptance_criteria=["AC-001: read the database URL from settings"],
+            task_type="feature",
+            skip_arch_review=True,
+            requires_infrastructure=None,
+            consumer_context=None,
+            remaining_budget=None,
+            wave_size=wave_size,
+            context_prompt="",
+            start_time=0.0,
+        )
+
+
+class TestNoConcurrentTaskLabelUnderTheCheckoutLock:
+    """5 December 2026 (fault 3): since 24 October every task holds the
+    checkout lock for its whole run, so no two tasks of a build change the
+    working copy at the same time. 39 send-backs since 12 November still told
+    the builder a failure "looks caused by a concurrent task in this parallel
+    wave; do not change code for it", because the label followed the number
+    of tasks in the wave (FEAT-C803: two-task waves run one task at a time)."""
+
+    def test_a_two_task_wave_run_one_at_a_time_is_told_to_fix_the_code(
+        self, tmp_path: Path
+    ) -> None:
+        wt = _git_worktree(tmp_path)
+        _write_results(wt, mode="task-work")
+
+        result = _run_primary_real_classifier(wt, wave_size=2, shares=False)
+
+        assert result.report["decision"] == "feedback"
+        issue = _persisted(wt)["issues"][0]
+        assert issue["details"]["failure_class"] == "code"
+        assert "fix the code" in issue["description"]
+        assert "concurrent task" not in json.dumps(_persisted(wt))
+
+    def test_tasks_that_really_share_the_working_copy_keep_the_label(
+        self, tmp_path: Path
+    ) -> None:
+        wt = _git_worktree(tmp_path)
+        _write_results(wt, mode="task-work")
+
+        result = _run_primary_real_classifier(wt, wave_size=2, shares=True)
+
+        assert result.report["decision"] == "feedback"
+        issue = _persisted(wt)["issues"][0]
+        assert issue["details"]["failure_class"] == "parallel_contention"
+        assert "concurrent task" in issue["description"]
