@@ -910,6 +910,9 @@ def factory_model_settings(
     ``openai:<alias>``. Nothing is set when either is missing, when the model
     goes to another client, when the address carries a user name or password,
     or when its host is not a local seat (``m0_fence.is_local_seat_host``).
+    When the setting is set, the check is told its group even if the build
+    named no model or a model for another client: the setting names the
+    check's own group, so the builder's model does not decide it.
     """
     from urllib.parse import urlparse
 
