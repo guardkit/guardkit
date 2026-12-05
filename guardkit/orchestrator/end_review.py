@@ -735,7 +735,34 @@ def _review_once(orchestrator: Any, feature: Any, worktree: Any, base: Optional[
                 return {**kept, "seconds": round(time.time() - started, 1), "prompt_chars": len(prompt)}
         return {"answer": answer, "seconds": round(time.time() - started, 1), "prompt_chars": len(prompt)}
     finally:
+        _keep_model_record(copy, orchestrator, feature, round_number)
         shutil.rmtree(copy, ignore_errors=True)
+
+
+def _keep_model_record(copy: Path, orchestrator: Any, feature: Any, round_number: int) -> None:
+    """Move the review's model record out of the throwaway copy before it is deleted.
+
+    With ``GUARDKIT_AUTOBUILD_PRESERVE_DEBUG`` on, the review's prompt, model calls, replies and
+    tool calls are written as it runs, under the copy's ``.guardkit/autobuild/<feature>/sdk_debug/
+    turn_<round>/coach/``, and were deleted with the copy (5 December 2026). They move to the same
+    place in the build's own folder, the layout of the builder's record. A round reviewed again
+    after a resume keeps the earlier record and goes to ``turn_<round>-2``, ``-3`` and so on.
+    A record never fails a review: anything that cannot be moved is logged and left.
+    """
+    try:
+        records = copy / "code" / ".guardkit" / "autobuild" / str(feature.id) / "sdk_debug"
+        if not records.is_dir():
+            return
+        kept = Path(orchestrator.repo_root) / ".guardkit" / "autobuild" / str(feature.id) / "sdk_debug"
+        for record in sorted(p for p in records.iterdir() if p.is_dir()):
+            kept.mkdir(parents=True, exist_ok=True)
+            target, number = kept / record.name, 1
+            while target.exists():
+                number += 1
+                target = kept / f"{record.name}-{number}"
+            shutil.move(str(record), str(target))
+    except Exception as exc:  # noqa: BLE001 - a record never fails a review
+        logger.warning("The end review's model record could not be kept: %s", exc)
 
 
 def _save(out: Path, record: Dict[str, Any]) -> None:

@@ -25,6 +25,7 @@ import asyncio
 import json
 import subprocess
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -1420,3 +1421,57 @@ def test_without_an_end_review_record_nothing_is_claimed(tmp_path: Path) -> None
     head = _git(worktree, "rev-parse", "HEAD")
     assert end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={}) is None
     assert end_review.unreviewed(None, [], [], head, worktree) is None
+
+
+@dataclass
+class _Said:
+    """One recorded event (the recorder writes a dataclass's fields)."""
+
+    said: str
+
+
+def test_a_review_cut_off_by_the_clock_keeps_its_model_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5 December 2026: with the recorder on, the review's model record is written in the
+    throwaway copy as it runs; before the copy is deleted it moves to the build's own folder in
+    the builder's record layout, also when the review was cut off, and a second run of the
+    round does not replace the first's."""
+    from guardkit.orchestrator import sdk_debug
+    from guardkit.orchestrator.exceptions import SDKTimeoutError
+
+    monkeypatch.setenv(sdk_debug.ENV_VAR, "1")
+    worktree = _repo(tmp_path / "wt")
+    base = _git(worktree, "rev-parse", "HEAD")
+    repo_root = tmp_path / "repo"
+    copies: List[Path] = []
+
+    async def _session(self, feature_id, round_number, prompt, seconds, grace_seconds):
+        copies.append(Path(self.worktree_path))
+        debug_dir = sdk_debug.preserve_prompt(self.worktree_path, feature_id, round_number, "coach",
+                                              prompt, None)
+        sdk_debug.preserve_event(debug_dir, _Said(f"looked {len(copies)}"))
+        raise SDKTimeoutError("Agent invocation exceeded 3900s timeout")
+
+    monkeypatch.setattr(AgentInvoker, "invoke_end_review", _session)
+    orchestrator = SimpleNamespace(sdk_timeout=None, timeout_multiplier=1.0, model=None, coach_model=None,
+                                   _emitter=None, repo_root=repo_root)
+    for _ in range(2):
+        with pytest.raises(SDKTimeoutError):
+            _REAL_REVIEW_ONCE(orchestrator, _feature(), SimpleNamespace(path=worktree), base,
+                              "Count users per day.", 1, 3600)
+
+    kept = repo_root / ".guardkit" / "autobuild" / FEATURE_ID / "sdk_debug"
+    for name, said in (("turn_1", "looked 1"), ("turn_1-2", "looked 2")):
+        record = kept / name / "coach"
+        assert json.loads((record / "messages.jsonl").read_text())["said"] == said
+        assert "## The whole request" in (record / "prompt.txt").read_text()
+    assert not any(copy.exists() for copy in copies), "the copies are removed afterwards"
+
+
+def test_keeping_the_model_record_never_fails_the_review(tmp_path: Path) -> None:
+    copy = tmp_path / "copy"
+    (copy / "code" / ".guardkit" / "autobuild" / FEATURE_ID / "sdk_debug").mkdir(parents=True)
+    # No repo_root: the record cannot be placed, and nothing is raised.
+    end_review._keep_model_record(copy, SimpleNamespace(), _feature(), 1)
+    assert (copy / "code" / ".guardkit" / "autobuild" / FEATURE_ID / "sdk_debug").is_dir()
