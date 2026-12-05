@@ -283,7 +283,7 @@ class FeatureCheckAttempt:
     def to_dict(
         self, also_not_checked: Sequence[Dict[str, str]] = ()
     ) -> Dict[str, Any]:
-        written = {
+        return {
             "attempt": self.attempt,
             "command": self.command,
             "candidate_sha": self.candidate_sha,
@@ -304,10 +304,9 @@ class FeatureCheckAttempt:
             "scenarios_covered": self.covered_minus_not_checked(also_not_checked),
             "ran_at": self.ran_at,
             "run_evidence": dict(self.run_evidence),
+            # Only when a repair followed and its instructions were saved.
+            **{f"repair_{key}": value for key, value in (self.repair_instructions or {}).items()},
         }
-        for key, value in (self.repair_instructions or {}).items():
-            written[f"repair_{key}"] = value
-        return written
 
 
 @dataclass
