@@ -637,8 +637,8 @@ class TestClassifyTestFailureProductErrorWords:
             "words must not make a real failure look environmental."
         )
 
-    def test_unrelated_error_not_classified_as_sdk(self, tmp_worktree):
-        """Unrelated test failure should NOT match SDK API error patterns."""
+    def test_a_plain_assertion_failure_falls_through_to_code(self, tmp_worktree):
+        """A plain assertion failure with nothing recognised is ``code``."""
         validator = CoachValidator(str(tmp_worktree))
         output = "AssertionError: expected 5, got 3"
 
@@ -646,7 +646,7 @@ class TestClassifyTestFailureProductErrorWords:
 
         assert result == ("code", "n/a"), (
             f"Expected ('code', 'n/a'), got {result!r}. "
-            "Non-SDK errors should fall through to code classification."
+            "Unrecognised failures fall through to code classification."
         )
 
 
