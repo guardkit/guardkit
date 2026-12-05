@@ -268,13 +268,13 @@ def _stop_lines(out: str):
     return [json.loads(l[len(prefix):]) for l in out.splitlines() if l.startswith(prefix)]
 
 
-def _finalize(tmp_path, repo, waves, capsys, write_feature=None):
+def _finalize(tmp_path, repo, waves, capsys, write_feature=None, statuses=None):
     orchestrator = _orchestrator(tmp_path)
     worktree = Worktree(
         task_id="FEAT-S1", branch_name="autobuild/FEAT-S1", path=repo,
         base_branch="main",
     )
-    feature = _feature({"TASK-A": "completed", "TASK-B": "failed"})
+    feature = _feature(statuses or {"TASK-A": "completed", "TASK-B": "failed"})
     with patch.object(
         FeatureLoader, "_write_feature", side_effect=write_feature or (lambda *a: None)
     ):
@@ -332,3 +332,98 @@ def test_red_smoke_check_withholds_approved_head(tmp_path, repo, capsys) -> None
 def test_no_approved_task_prints_nothing(tmp_path, repo, capsys) -> None:
     _, lines = _finalize(tmp_path, repo, _waves(), capsys)
     assert lines == []
+
+
+# ============================================================================
+# 5. The merge card's sentence about what no review read, made on the live
+#    path (5 December 2026, ai-transition
+#    docs/designs/merge-card-late-fixes-2026-12-05.md): _finalize_phase gives
+#    the rule the commit the card offers and writes its result beside the
+#    build reviewer's notes, where Forge reads it.
+# ============================================================================
+
+
+@pytest.fixture
+def end_review_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The end review is on (the default), whatever the estate's environment says."""
+    from guardkit.orchestrator.end_review import PER_TASK_REVIEW_ENV
+
+    monkeypatch.delenv(PER_TASK_REVIEW_ENV, raising=False)
+
+
+def _end_review_record(tmp_path: Path, record: dict) -> None:
+    from guardkit.orchestrator.end_review import record_dir
+
+    folder = record_dir(tmp_path / "main", "FEAT-S1")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "end_review.json").write_text(json.dumps({"feature": "FEAT-S1", **record}))
+
+
+def _feature_base(repo: Path, base: str) -> None:
+    folder = repo / ".guardkit" / "autobuild" / "FEAT-S1"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "feature_base.json").write_text(json.dumps({"feature_base_commit": base}))
+
+
+def _unreviewed_entry(repo: Path):
+    from guardkit.orchestrator.build_review import NOTES_RELATIVE_PATH, UNREVIEWED_KEY
+
+    return json.loads((repo / NOTES_RELATIVE_PATH).read_text()).get(UNREVIEWED_KEY)
+
+
+def _commit_file(repo: Path, name: str, message: str) -> str:
+    (repo / name).write_text(f"{name}\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_a_completed_feature_s_sentence_counts_to_the_checkout_s_head(tmp_path, repo, capsys, end_review_on) -> None:
+    reviewed = _git(repo, "rev-parse", "HEAD")
+    _end_review_record(tmp_path, {"status": "finished", "rounds": [
+        {"round": 1, "reviewed": True, "reviewed_commit": reviewed, "faults": []}]})
+    head = _commit_file(repo, "late.txt", "a change after the last review")
+    done = [WaveExecutionResult(
+        wave_number=1, task_ids=["TASK-A", "TASK-B"], all_succeeded=True,
+        results=[TaskExecutionResult(t, True, 1, "approved") for t in ("TASK-A", "TASK-B")],
+    )]
+
+    result, _ = _finalize(tmp_path, repo, done, capsys,
+                          statuses={"TASK-A": "completed", "TASK-B": "completed"})
+
+    assert result.success is True
+    entry = _unreviewed_entry(repo)
+    assert (entry["from"], entry["to"], entry["files"]) == (reviewed, head, ["late.txt"])
+    assert entry["sentence"].startswith(
+        "Not reviewed: 1 file changed after the end review last read this feature.")
+
+
+def test_the_approved_part_s_sentence_counts_to_the_approved_head_not_the_checkout_s_head(
+    tmp_path, repo, capsys, end_review_on
+) -> None:
+    base = _git(repo, "rev-parse", "HEAD")
+    head_a = _approve_task_a(repo)
+    later = _commit_file(repo, "b.txt", "the failed task's work, never approved")
+    _feature_base(repo, base)
+    _end_review_record(tmp_path, {"status": "skipped: not every task completed", "rounds": []})
+
+    result, lines = _finalize(tmp_path, repo, _waves(), capsys)
+
+    assert result.success is False and later != head_a
+    assert [line["approved_head"] for line in lines] == [head_a]
+    entry = _unreviewed_entry(repo)
+    assert (entry["from"], entry["to"]) == (base, head_a)
+    assert "a.txt" in entry["files"] and "b.txt" not in entry["files"]
+    assert entry["sentence"].startswith("Not reviewed: no review has read this code.")
+
+
+def test_a_withheld_offer_writes_no_sentence(tmp_path, repo, capsys, end_review_on) -> None:
+    base = _git(repo, "rev-parse", "HEAD")
+    _approve_task_a(repo)
+    _feature_base(repo, base)
+    _end_review_record(tmp_path, {"status": "skipped: not every task completed", "rounds": []})
+
+    _, lines = _finalize(tmp_path, repo, _waves(b_real_check_failed=True), capsys)
+
+    assert lines == []
+    assert _unreviewed_entry(repo) is None

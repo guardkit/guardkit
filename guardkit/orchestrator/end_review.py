@@ -250,18 +250,12 @@ def _end_review_steps(record: Dict[str, Any]) -> List[Dict[str, Any]]:
     return steps
 
 
-def _sha(value: Any) -> Optional[str]:
-    """A commit id, or ``None`` for anything else (a check that could not read HEAD says "unknown")."""
-    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{7,64}", value) else None
-
-
 def _check_steps(root_runs: List[Dict[str, Any]], feature_attempts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Each repair after the root check or the whole-feature check, with its commits.
 
-    The commit after a repair is the one its record names (``repair.after_commit`` on a root
-    check run, ``repair_after_commit`` on a whole-feature attempt). Records written before 5
-    December 2026 do not name it; there it is the commit the next check run, of either kind,
-    ran on, because after every repair the root check runs next.
+    The commit after a repair is the one the next check run, of either kind, ran on
+    (``candidate_sha``): after every repair the root check runs next, so that run always exists
+    before a card is offered, and the check records need no field of their own for it.
     """
     runs: List[Tuple[str, Dict[str, Any]]] = [("root", r) for r in root_runs if isinstance(r, dict)]
     runs += [("feature", a) for a in feature_attempts if isinstance(a, dict)]
@@ -273,12 +267,11 @@ def _check_steps(root_runs: List[Dict[str, Any]], feature_attempts: List[Dict[st
             repair = run.get("repair")
             if not isinstance(repair, dict):
                 continue
-            after = _sha(repair.get("after_commit")) or following
             what = "failed" if run.get("status") == "failed" else "could not run"
             steps.append({"kind": ROOT_CHECK_REPAIR, "step": f"a repair after {FULL_CHECK} {what}",
-                          "before": run.get("candidate_sha"), "after": after})
+                          "before": run.get("candidate_sha"), "after": following})
         elif not run.get("passed") and run.get("outcome") != "could_not_run":
-            after = _sha(run.get("repair_after_commit")) or following
+            after = following
             if after:
                 steps.append({"kind": FEATURE_CHECK_REPAIR, "step": f"a repair after {FEATURE_CHECK} failed",
                               "before": run.get("candidate_sha"), "after": after})
@@ -293,20 +286,29 @@ def _commits(git_root: Path, start: Optional[str], end: str) -> Optional[List[st
 
 
 def _checks_words(root_runs: List[Dict[str, Any]], feature_attempts: List[Dict[str, Any]], offered: str,
-                  feature_declared: bool) -> Tuple[List[str], List[str]]:
+                  feature_declared: bool, then: bool = True) -> Tuple[List[str], List[str]]:
     """Which of the project's two final checks passed on ``offered`` (its last run is there and
-    passed), and the card's short sentences about both."""
+    passed), and the card's short sentences about both. A check that could not run is said to
+    have not run, never to have failed: a whole-feature check that could not run leaves the
+    build's result alone, so a card can follow it. ``then``: both passing reads "then passed"
+    (after the changes the sentence has just named), else "passed on the result"."""
     def state(runs: List[Dict[str, Any]]) -> str:
         runs = [r for r in runs if isinstance(r, dict)]
         if not runs or runs[-1].get("candidate_sha") != offered:
             return "did not run"
         last = runs[-1]
-        return "passed" if last.get("passed") is True or last.get("status") == "passed" else "did not pass"
+        if last.get("passed") is True or last.get("status") == "passed":
+            return "passed"
+        # The whole-feature attempt's outcome, or the root check's status for the same case.
+        if last.get("outcome") == "could_not_run" or last.get("status") == "unverified":
+            return "could not run"
+        return "did not pass"
 
     full, feature = state(root_runs), state(feature_attempts) if feature_declared else "not declared"
     passed = [name for name, said in ((FULL_CHECK, full), (FEATURE_CHECK, feature)) if said == "passed"]
     if full == feature == "passed":
-        return passed, [f"{FULL_CHECK[:1].upper()}{FULL_CHECK[1:]} and its check of the finished feature then passed"]
+        return passed, [f"{FULL_CHECK[:1].upper()}{FULL_CHECK[1:]} and its check of the finished feature "
+                        f"{'then passed' if then else 'passed on the result'}"]
     if full == feature == "did not run":
         return passed, [f"Neither {FULL_CHECK} nor its check of the finished feature ran on it"]
     words = [f"{FULL_CHECK[:1].upper()}{FULL_CHECK[1:]} {full} on the result"]
@@ -400,7 +402,7 @@ def unreviewed(record: Optional[Dict[str, Any]], root_runs: List[Dict[str, Any]]
         covered.update(step["commits"])
         steps.append(step)
     unexplained = [c for c in commits if c not in covered]
-    passed, checks = _checks_words(root_runs, feature_attempts, offered, feature_declared)
+    passed, checks = _checks_words(root_runs, feature_attempts, offered, feature_declared, then=bool(answered))
     span = f"{start[:8]} to {offered[:8]}"
 
     if answered:
@@ -419,16 +421,23 @@ def unreviewed(record: Optional[Dict[str, Any]], root_runs: List[Dict[str, Any]]
         error = record.get("error") if status == "stopped by an error" else None
         if rounds and rounds[0].get("error"):
             error = rounds[0]["error"]
+        changes = [f"It changes {_plural(len(files), 'file')} in {_plural(len(commits), 'commit')} ({span})."]
+        changes += _repairs_words(steps, [], commits, some=True)
+        checked = [f"{c}." for c in checks]
+        # The note's fixed words: the approved part says what did not run on it before what it
+        # changes; a finished feature says what it changes, then what its checks did.
         if status.startswith("skipped"):
             said = ["Not reviewed: no review has read this code.",
                     "The end review reads a feature only when every task has finished, and here a task failed."]
-        elif error:
-            said = ["Not reviewed: no review has read this feature.", f"The end review {_why(error)}."]
+            said += checked + changes
         else:
-            said = ["Not reviewed: no review has read this feature.", "The end review ran no review round."]
-        said.append(f"It changes {_plural(len(files), 'file')} in {_plural(len(commits), 'commit')} ({span}).")
-        said += _repairs_words(steps, [], commits, some=True)
-        said += [f"{c}." for c in checks]
+            if error:
+                reason = _plain_reason(str(error))
+                reason = f"the end review {reason[3:]}" if reason.startswith("it ") else reason
+                said = [f"Not reviewed: no review has read this feature, because {reason}."]
+            else:
+                said = ["Not reviewed: no review has read this feature.", "The end review ran no review round."]
+            said += changes + checked
     return {
         "reviewed": bool(answered), "from": start, "to": offered, "commits": commits,
         "files": files, "steps": steps, "unexplained_commits": unexplained,

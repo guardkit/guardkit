@@ -2243,7 +2243,6 @@ The detailed specifications are in the task markdown file.
                 )
             finally:
                 self._feature_check_repair_for_wave = None
-            attempt.repair_after_commit = feature_check_candidate_sha(Path(worktree.path))
             wave_results[-1] = wave_result
             last_wave = wave_result
             if self._wave_display:
@@ -2389,7 +2388,6 @@ The detailed specifications are in the task markdown file.
                 "task": last_task,
                 "seconds": round(time.monotonic() - started, 1),
                 "succeeded": bool(wave_result.all_succeeded),
-                "after_commit": feature_check_candidate_sha(Path(worktree.path)),
             }
             self._write_end_root_check_record(feature, worktree, runs)
             if not wave_result.all_succeeded:

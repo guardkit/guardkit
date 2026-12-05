@@ -809,8 +809,7 @@ def test_a_refused_review_says_the_feature_was_not_reviewed_and_why(
     found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={})
     assert found["reviewed"] is False
     assert found["sentence"].startswith(
-        "Not reviewed: no review has read this feature. The end review could not run, because the model "
-        "server refused one of its calls."
+        "Not reviewed: no review has read this feature, because the model server refused one of its calls."
     )
 
 
@@ -1163,10 +1162,10 @@ def test_a_repair_the_next_round_reviewed_gives_no_line(tmp_path: Path, monkeypa
     assert end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, head, env={}) is None
 
 
-def _checks_history(worktree: Path, recorded: bool) -> tuple:
+def _checks_history(worktree: Path) -> tuple:
     """A build whose one review found nothing, then a root check repair and a whole-feature
-    repair of two commits. ``recorded``: the records name each repair's commit after it (as
-    written since 5 December 2026); otherwise they are the older shape."""
+    repair of two commits. The check records name no commit after a repair: the next check
+    run's commit shows it."""
     reviewed = _git(worktree, "rev-parse", "HEAD")
     _write(worktree, "src/lint.py", "x = 1\n")
     root_fix = _commit(worktree, "root check repair")
@@ -1177,28 +1176,25 @@ def _checks_history(worktree: Path, recorded: bool) -> tuple:
     second = _commit(worktree, "whole-feature repair, second commit")
     record = {"feature": FEATURE_ID, "status": "finished", "pre_commit": reviewed,
               "rounds": [{"round": 1, "reviewed": True, "faults": []}]}
-    if recorded:
-        record["rounds"][0]["reviewed_commit"] = reviewed
     root_runs = [
         {"run": 1, "status": "failed", "candidate_sha": reviewed, "ran_at": "2026-12-05T10:00:00",
-         "repair": {"task": "TASK-ER-002", "succeeded": True, **({"after_commit": root_fix} if recorded else {})}},
+         "repair": {"task": "TASK-ER-002", "succeeded": True}},
         {"run": 2, "status": "passed", "candidate_sha": root_fix, "ran_at": "2026-12-05T11:00:00", "repair": None},
         {"run": 3, "status": "passed", "candidate_sha": second, "ran_at": "2026-12-05T13:00:00", "repair": None},
     ]
     attempts = [
         {"attempt": 1, "candidate_sha": root_fix, "passed": False, "outcome": "failed",
-         "ran_at": "2026-12-05T11:30:00", **({"repair_after_commit": second} if recorded else {})},
+         "ran_at": "2026-12-05T11:30:00"},
         {"attempt": 2, "candidate_sha": second, "passed": True, "outcome": "passed", "ran_at": "2026-12-05T13:30:00"},
     ]
     return record, root_runs, attempts, reviewed, [root_fix, first, second]
 
 
-@pytest.mark.parametrize("recorded", [True, False], ids=["records since 5 December", "older records"])
 def test_a_root_check_repair_and_a_whole_feature_repair_are_each_named_with_their_commits(
-    tmp_path: Path, recorded: bool
+    tmp_path: Path
 ) -> None:
     worktree = _repo(tmp_path / "wt")
-    record, root_runs, attempts, reviewed, commits = _checks_history(worktree, recorded)
+    record, root_runs, attempts, reviewed, commits = _checks_history(worktree)
 
     found = end_review.unreviewed(record, root_runs, attempts, commits[-1], worktree)
 
@@ -1293,8 +1289,8 @@ def test_the_approved_part_of_an_unfinished_feature_says_no_review_read_it(
     assert found["reviewed"] is False and found["from"] == base
     assert found["sentence"] == (
         "Not reviewed: no review has read this code. The end review reads a feature only when every task "
-        f"has finished, and here a task failed. It changes 2 files in 2 commits ({base[:8]} to {approved[:8]}). "
-        "Neither the project's full check nor its check of the finished feature ran on it."
+        "has finished, and here a task failed. Neither the project's full check nor its check of the finished "
+        f"feature ran on it. It changes 2 files in 2 commits ({base[:8]} to {approved[:8]})."
     )
 
 
@@ -1315,10 +1311,51 @@ def test_a_finished_feature_whose_end_review_could_not_run_says_why_and_what_the
     found = end_review.unreviewed_from_records(tmp_path / "main", worktree, FEATURE_ID, finished, env={})
 
     assert found["sentence"] == (
-        "Not reviewed: no review has read this feature. The end review ran out of time. It changes 1 file "
-        f"in 1 commit ({base[:8]} to {finished[:8]}). The project's full check and its check of the finished "
-        "feature then passed."
+        "Not reviewed: no review has read this feature, because the end review ran out of time. It changes "
+        f"1 file in 1 commit ({base[:8]} to {finished[:8]}). The project's full check and its check of the "
+        "finished feature passed on the result."
     )
+
+
+def test_an_end_review_the_model_server_refused_says_so_in_the_because_clause(tmp_path: Path) -> None:
+    worktree = _repo(tmp_path / "wt")
+    base = _git(worktree, "rev-parse", "HEAD")
+    _write(worktree, "src/a.py", "a\n")
+    finished = _commit(worktree, "the feature")
+    record = {"feature": FEATURE_ID, "status": "finished",
+              "rounds": [{"round": 1, "reviewed": False, "error": "BadRequestError: Error code: 400"}]}
+
+    found = end_review.unreviewed(record, *_passed_at(finished), finished, worktree, base)
+
+    assert found["sentence"].startswith(
+        "Not reviewed: no review has read this feature, because the model server refused one of its calls. "
+        "It changes 1 file in 1 commit"
+    )
+
+
+@pytest.mark.parametrize("which", ["whole-feature check", "full check"])
+def test_a_final_check_that_could_not_run_is_never_said_to_have_failed(tmp_path: Path, which: str) -> None:
+    # A whole-feature check that could not run leaves the build's result alone, so a card is still
+    # offered; the card must not tell the local judge that the check failed.
+    worktree = _repo(tmp_path / "wt")
+    reviewed = _git(worktree, "rev-parse", "HEAD")
+    _write(worktree, "src/a.py", "a\n")
+    head = _commit(worktree, "a late commit")
+    record = {"feature": FEATURE_ID, "status": "finished",
+              "rounds": [{"round": 1, "reviewed": True, "reviewed_commit": reviewed, "faults": []}]}
+    root_runs, attempts = _passed_at(head)
+    if which == "whole-feature check":
+        attempts = [{**attempts[0], "passed": False, "outcome": "could_not_run"}]
+        said = "The project's full check passed on the result. The project's check of the finished feature could not run on the result."
+    else:
+        root_runs = [{**root_runs[0], "status": "unverified"}]
+        said = "The project's full check could not run on the result. The project's check of the finished feature passed on the result."
+
+    found = end_review.unreviewed(record, root_runs, attempts, head, worktree)
+
+    assert f"{said} No review has read the changes." in found["sentence"]
+    assert "did not pass" not in found["sentence"]
+    assert found["checks_passed"] == [end_review.FULL_CHECK if which == "whole-feature check" else end_review.FEATURE_CHECK]
 
 
 def test_a_project_with_no_whole_feature_check_is_said_plainly(tmp_path: Path) -> None:

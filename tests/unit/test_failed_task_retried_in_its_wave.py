@@ -269,3 +269,28 @@ def test_the_task_runner_says_its_tests_passed_only_after_a_measured_pass() -> N
     assert (runner.real_check_failed, runner.real_check_passed) == (True, False)
     runner._measured_check_failed = {"tests": False}
     assert (runner.real_check_failed, runner.real_check_passed) == (False, True)
+
+
+def test_the_task_result_carries_the_runner_s_measured_pass(tmp_path: Path) -> None:
+    # The link rule B depends on: the task runner's measured tests reach the task's result.
+    from guardkit.orchestrator.autobuild import AutoBuildOrchestrator
+
+    runner = AutoBuildOrchestrator.__new__(AutoBuildOrchestrator)
+    runner._measured_check_failed = {"tests": False}
+    runner.orchestrate = MagicMock(return_value=MagicMock(
+        success=False, total_turns=1, final_decision="max_turns_exceeded", error="not approved",
+        recovery_count=0, turn_history=[]))
+    orch = _orchestrator(tmp_path)
+    orch._resolve_enable_pre_loop = MagicMock(return_value=False)
+    feature = MagicMock(id="FEAT-T", behavioural_oracle=None)
+    task = MagicMock(id="T-2", requires_infrastructure=[])
+    with (
+        patch("guardkit.orchestrator.feature_orchestrator.AutoBuildOrchestrator", return_value=runner),
+        patch("guardkit.orchestrator.feature_orchestrator.TaskLoader") as loader,
+    ):
+        loader.load_task.return_value = {"task_id": "T-2", "requirements": "req", "acceptance_criteria": [],
+                                         "frontmatter": {}, "content": "", "file_path": tmp_path / "T-2.md"}
+        result = orch._execute_task_owned(task=task, feature=feature, worktree=_worktree(tmp_path))
+
+    assert result.error == "not approved", "the task ran through to its result"
+    assert (result.real_check_failed, result.real_check_passed) == (False, True)
