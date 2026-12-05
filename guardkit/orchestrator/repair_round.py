@@ -243,6 +243,55 @@ def factory_owned_path(path: str, *, folder: bool = False) -> bool:
     ))
 
 
+class _IgnoredPaths:
+    """The untracked paths git ignores in a worktree, as git lists them:
+    files by path, wholly ignored folders once, ending in ``/``."""
+
+    def __init__(self, files: Set[str], folders: Set[str]) -> None:
+        self.files = files
+        self.folders = folders
+
+    def in_ignored_folder(self, relative: str) -> bool:
+        parts = relative.split("/")
+        return any("/".join(parts[:i]) + "/" in self.folders for i in range(1, len(parts)))
+
+    def only_dot_rule_protects(self, relative: str, names: Iterable[str]) -> bool:
+        from installer.core.commands.lib.plan_audit import _is_protected_by_name
+
+        in_folder = self.in_ignored_folder(relative)
+        if not (in_folder or relative in self.files):
+            return False
+        witnesses = set(names) | {relative}
+        if any(_is_protected_by_name(name) for name in witnesses):
+            return False
+        if not in_folder and any(name.rsplit("/", 1)[-1] == ".gitignore" for name in witnesses):
+            return False
+        return True
+
+
+def _git_ignored(root: str) -> _IgnoredPaths:
+    """Ask git once which untracked paths it ignores. If git cannot answer,
+    nothing counts as ignored: every dotfile stays protected, as before."""
+    try:
+        done = run_git(
+            ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+            cwd=Path(root), check=False, timeout=60,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("git could not list ignored files (%s); none is treated as ignored.",
+                       type(exc).__name__)
+        return _IgnoredPaths(set(), set())
+    if done.returncode != 0:
+        logger.warning("git could not list ignored files (exit %s); none is treated as ignored.",
+                       done.returncode)
+        return _IgnoredPaths(set(), set())
+    entries = [entry for entry in (done.stdout or "").split("\0") if entry]
+    return _IgnoredPaths(
+        {entry for entry in entries if not entry.endswith("/")},
+        {entry for entry in entries if entry.endswith("/")},
+    )
+
+
 def protected_fingerprints(worktree_path: Path) -> Dict[str, str]:
     """Every protected record in the worktree, as ``{key: fingerprint}``.
     See :func:`protected_files`."""
@@ -455,7 +504,18 @@ def protected_files(worktree_path: Path) -> Dict[str, Tuple[Tuple[str, ...], str
                 _mark(path, logical)
 
     # 3. Distinct actual paths stay distinct, including hardlinks. Names are
-    #    retained for diagnostics only, outside the compared digest.
+    #    retained for diagnostics only, outside the compared digest. A file git
+    #    ignores and does not track is left out when the only reason it was
+    #    met as protected is that its name starts with a dot (the project's
+    #    tests and type checks write such files on every run); a named reason
+    #    (``.env*``, manifests, protected folders ...) still counts, and so
+    #    does a ``.gitignore`` outside a wholly ignored folder, so a repair
+    #    cannot hide its own files behind a new one.
+    ignored = _git_ignored(root_real)
+    for real, names in list(files.items()):
+        relative = _real_relative(real, False)
+        if relative is not None and ignored.only_dot_rule_protects(relative, names):
+            del files[real]
     for real, names in files.items():
         try:
             contents = _bytes_sha256(Path(real))

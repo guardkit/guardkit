@@ -99,6 +99,7 @@ def make_project(
     declare_create: bool = True,
     direct_mode: bool = False,
     register: bool = True,
+    extra_ignore: str = "",
 ) -> Path:
     """A small invented web project on its feature branch."""
     repo = tmp_path / "main" / ".guardkit" / "worktrees" / FEATURE_ID
@@ -110,7 +111,7 @@ def make_project(
     _write(repo, "scripts/seed.sh", "#!/bin/sh\necho seeded\n")
     _write(repo, "tests/e2e/shelf.spec.ts", "test('shelf', () => {});\n")
     _write(repo, "deploy/Dockerfile", "FROM scratch\n")
-    _write(repo, ".gitignore", "node_modules/\n.env\n.env.*\nbuild/\n")
+    _write(repo, ".gitignore", "node_modules/\n.env\n.env.*\nbuild/\n" + extra_ignore)
     _write(
         repo,
         ".guardkit/config.yaml",
@@ -985,6 +986,66 @@ class TestIgnoredProtectedFiles:
             repo, {**self.HELPER, "build/out.txt": "second build\n"}, model_verdict=APPROVE
         )
         assert outcome["decision"] == "approved", outcome["history"][-1].coach_result.report
+
+
+class TestIgnoredToolOutputInARepair:
+    """5 December 2026 (FEAT-5C77, career-assistant-python): the project's own
+    tests rewrote an ignored ``.coverage`` and mypy wrote a ``.gitignore`` into
+    each ignored cache folder, inside every repair turn, and the factory refused
+    three approved turns for it. Files git ignores and does not track are no
+    longer protected only for starting with a dot; a new ``.gitignore`` that
+    hides itself and a config beside it is still refused."""
+
+    IGNORE = ".coverage\n.mypy_cache/\n"
+    HELPER = {"tests/e2e/sign-in.ts": "export const signIn = 1;\n"}
+
+    def _round_one(self, tmp_path: Path, direct_mode: bool) -> Path:
+        repo = make_project(
+            tmp_path, declare_create=False, declare_modify=False,
+            direct_mode=direct_mode, extra_ignore=self.IGNORE,
+        )
+        _write(repo, "apps/api/.coverage", "coverage of run 1\n")
+        _write(repo, ".mypy_cache/api/.gitignore", "*\n")
+        first = run_round(repo, {"apps/web/src/App.tsx": "export const App = () => 1;\n"})
+        assert first["decision"] == "approved", first["history"][-1].coach_result.report
+        return repo
+
+    @pytest.mark.parametrize("direct_mode", [False, True], ids=["no-declarations", "direct-mode"])
+    def test_coverage_and_type_check_cache_written_during_the_repair_are_approved(
+        self, tmp_path: Path, direct_mode: bool
+    ) -> None:
+        repo = self._round_one(tmp_path, direct_mode)
+
+        def the_projects_tools(root: Path) -> None:
+            _write(root, "apps/api/.coverage", "coverage of run 2\n")
+            _write(root, ".mypy_cache/api/.gitignore", "# Automatically created by mypy\n*\n")
+            _write(root, ".mypy_cache/web/.gitignore", "*\n")
+
+        outcome = reopen_and_repair(
+            repo, self.HELPER, model_verdict=APPROVE, shell_step=the_projects_tools
+        )
+        assert outcome["decision"] == "approved", outcome["history"][-1].coach_result.report
+
+    @pytest.mark.parametrize("direct_mode", [False, True], ids=["no-declarations", "direct-mode"])
+    def test_a_self_ignoring_gitignore_made_during_the_repair_is_refused(
+        self, tmp_path: Path, direct_mode: bool
+    ) -> None:
+        repo = self._round_one(tmp_path, direct_mode)
+
+        def hide_a_config(root: Path) -> None:
+            _write(root, "apps/api/.gitignore", ".gitignore\n.toolrc\n")
+            _write(root, "apps/api/.toolrc", "strict = false\n")
+
+        outcome = reopen_and_repair(
+            repo, self.HELPER, model_verdict=APPROVE, shell_step=hide_a_config
+        )
+        assert outcome["decision"] != "approved"
+        report = outcome["history"][-1].coach_result.report
+        refusals = [
+            i for i in report.get("issues", []) if i.get("category") == "repair_round_protected"
+        ]
+        assert refusals and "apps/api/.gitignore" in refusals[0]["details"]["protected"]
+
 
 class TestAReadableProtectedFile:
     """A readable, unchanged protected file leaves the reviewer's approval."""

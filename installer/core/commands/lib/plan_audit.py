@@ -211,12 +211,21 @@ def _companion_name(path: str) -> Optional[str]:
 
 def _is_protected(path: str) -> bool:
     """Whether ``path`` is a file that is never a companion of planned work."""
+    # Every dotfile (.gitlab-ci.yml, .npmrc, ...), besides the named reasons.
+    return _is_protected_by_name(path) or path.split("/")[-1].startswith(".")
+
+
+def _is_protected_by_name(path: str) -> bool:
+    """Whether ``path`` is protected for a named reason: everything
+    :func:`_is_protected` covers except the plain rule that every file whose
+    name starts with a dot counts. A repair round uses this alone for files git
+    ignores and does not track (5 December 2026: the tests' own ``.coverage``
+    and mypy's cache refused an approved repair three times, FEAT-5C77)."""
     parts = path.split("/")
     name = parts[-1].lower()
     if name in _PROTECTED_NAMES or name.endswith(_PROTECTED_SUFFIXES):
         return True
-    if name.startswith(".env") or name.startswith("."):
-        # .env*, and every other dotfile (.gitlab-ci.yml, .npmrc, ...)
+    if name.startswith(".env"):
         return True
     name_parts = name.split(".")
     if any(
