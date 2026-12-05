@@ -151,6 +151,60 @@ class TestAPIKeyRedaction:
         assert token not in result
         assert result == "the model saw [REDACTED] in a file"
 
+    @pytest.mark.parametrize(
+        "token",
+        [
+            # A made-up JSON web token: header {"alg":"HS256"}, a fake body,
+            # a fake signature
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlLXVzZXIifQ.FAKEsignature_0123",
+            "xoxb-0000000000-FAKEfaketoken",
+            "xoxp-FAKE-0123456789-abcdef",
+        ],
+    )
+    def test_web_and_slack_tokens_on_their_own(
+        self, redactor: SecretRedactor, token: str
+    ) -> None:
+        """A JSON web token and Slack tokens are redacted with no setting
+        name beside them (5 December 2026). The values are made up."""
+        result = redactor.redact(f"the fixture holds {token} for the test")
+        assert token not in result
+        assert result == "the fixture holds [REDACTED] for the test"
+
+    def test_private_key_block_is_redacted_whole(
+        self, redactor: SecretRedactor
+    ) -> None:
+        """A private key block in a file read is redacted from its BEGIN
+        line to its END line; the text around it is kept. Made-up body."""
+        block = (
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            "FAKEMIIEowIBAAKCAQEAfakefakefake+/=\n"
+            "FAKEbodylinetwo0123456789\n"
+            "-----END RSA PRIVATE KEY-----"
+        )
+        result = redactor.redact(f"tls fixture:\n{block}\nport 8443")
+        assert "FAKEMIIE" not in result
+        assert "FAKEbodylinetwo" not in result
+        assert result == "tls fixture:\n[REDACTED]\nport 8443"
+
+    def test_private_key_block_inside_a_json_line_keeps_the_line_whole(
+        self, redactor: SecretRedactor
+    ) -> None:
+        """In a recorded JSON line the key's line breaks are written as \\n.
+        With or without its END line, the block is redacted and the line
+        still reads as JSON. Made-up body."""
+        import json
+
+        for block in (
+            "-----BEGIN PRIVATE KEY-----\nFAKEbody0123+/=\n-----END PRIVATE KEY-----\n",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKEbody0123+/= cut off here",
+        ):
+            line = json.dumps({"content": f"key.pem holds {block}", "n": 1})
+            result = redactor.redact(line)
+            assert "FAKEbody0123" not in result
+            parsed = json.loads(result)
+            assert parsed["content"].startswith("key.pem holds [REDACTED]")
+            assert parsed["n"] == 1
+
 
 # ============================================================================
 # Bearer Token Pattern Tests

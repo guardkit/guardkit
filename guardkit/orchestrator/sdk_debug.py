@@ -865,6 +865,26 @@ def _failure_text_credentials(value: str, rest_marker: str = "[REDACTED]") -> st
     return "".join(parts)
 
 
+_PLAIN_NUMBER = re.compile(r"[0-9]+")
+
+
+def _environment_secrets() -> list[str]:
+    """The values of the process's credential-named settings, longest first,
+    to be replaced wherever they appear in a recorded text.
+
+    A value that is only digits is left out (5 December 2026). Such a
+    setting is a plain number, not a credential: Forge hands every build
+    container GUARDKIT_STAMP_MODEL_MAX_TOKENS, and the sandbox key sweep
+    already allows that name. Replacing its value would rewrite every
+    occurrence of that number, run ids and larger numbers included, without
+    a marker, and a changed run id no longer pairs a call with its reply.
+    """
+    return sorted({
+        item for key, item in os.environ.items()
+        if item and _credential_field(key) and not _PLAIN_NUMBER.fullmatch(item)
+    }, key=len, reverse=True)
+
+
 def _event_text_credentials(value: Any) -> Any:
     """Mask credentials in every text of one recorded event, without the
     failure record's size limits: text assignments as
@@ -872,16 +892,13 @@ def _event_text_credentials(value: Any) -> Any:
     process's own credential settings, and text values under
     credential-named keys (numbers such as token counts are kept). A text
     whose rest was left out ends with :data:`MASKED_REST_MARKER`."""
-    secrets = sorted({
-        item for key, item in os.environ.items()
-        if item and _credential_field(key)
-    }, key=len, reverse=True)
+    setting_values = _environment_secrets()
 
     def walk(item: Any) -> Any:
         if type(item) is str:
             item = _failure_text_credentials(item, rest_marker=MASKED_REST_MARKER)
-            for secret in secrets:
-                item = item.replace(secret, "[REDACTED]")
+            for setting_value in setting_values:
+                item = item.replace(setting_value, "[REDACTED]")
             return item
         if type(item) is dict:
             return {
@@ -900,10 +917,7 @@ class _FailureScrubber:
     """Bounded JSON-only walk; scrub before truncation, never stringify objects."""
 
     def __init__(self) -> None:
-        self.secrets = sorted({
-            value for key, value in os.environ.items()
-            if value and _credential_field(key)
-        }, key=len, reverse=True)
+        self.secrets = _environment_secrets()
         self.truncated = False
         self.nodes = 0
 

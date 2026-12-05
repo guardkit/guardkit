@@ -269,3 +269,38 @@ def test_text_the_masking_cuts_short_is_marked_and_counted(
     assert records[1]["payload"]["usage"] == {
         "input_tokens": 1500, "output_tokens": 90, "total_tokens": 1590,
     }
+
+
+def test_a_plain_number_setting_does_not_rewrite_run_ids_or_numbers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forge hands every build container GUARDKIT_STAMP_MODEL_MAX_TOKENS, a
+    plain number with a credential-looking name. Its value is not replaced
+    wherever it appears (5 December 2026), so a run id holding that number
+    still pairs a call with its reply. A setting whose value is not a plain
+    number is still replaced everywhere."""
+    monkeypatch.setattr(sdk_debug, "_redactor", None)
+    monkeypatch.setenv("GUARDKIT_STAMP_MODEL_MAX_TOKENS", "4096")
+    monkeypatch.setenv("FLEET_DEPLOY_TOKEN", FAKE_SETTING_TOKEN)
+    debug_dir = _debug_dir(tmp_path, monkeypatch)
+    run_id = "run-4096-0000"
+    text = f"wrote 14096 bytes in 4096 ms; the deploy value is {FAKE_SETTING_TOKEN}"
+    for phase, payload in (("call", {"messages": 4096}), ("reply", {"text": text})):
+        sdk_debug.preserve_event_checked(
+            debug_dir,
+            langgraph_harness.NativeToolEvent(
+                phase=phase, run_id=run_id, parent_run_id="parent-4096",
+                tool_name=None, payload=payload,
+            ),
+        )
+
+    call, reply = _records(debug_dir)
+    assert call["run_id"] == reply["run_id"] == run_id
+    assert reply["parent_run_id"] == "parent-4096"
+    assert call["payload"] == {"messages": 4096}
+    assert reply["payload"]["text"] == (
+        "wrote 14096 bytes in 4096 ms; the deploy value is [REDACTED]"
+    )
+    # The failure record's walk uses the same list of setting values.
+    scrubbed = sdk_debug._FailureScrubber().text(f"run-4096 {FAKE_SETTING_TOKEN}")
+    assert scrubbed == "run-4096 [REDACTED]"

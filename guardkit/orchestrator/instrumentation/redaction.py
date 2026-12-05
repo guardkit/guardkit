@@ -54,6 +54,19 @@ DEFAULT_REDACTION_PATTERNS: List[str] = [
     r"(?:token|api_key)=(\S+)",
     # Credentials embedded in URLs: scheme://user:pass@host
     r"://([^/\s]+):([^@/\s]+)@",
+    # The three below (5 December 2026) catch shapes that stand on their own
+    # in thinking text and file reads, such as a product's test fixtures.
+    # A private key block, from its BEGIN line to its END line. The body may
+    # be inside a JSON string, where line breaks are written as \n, so the
+    # match steps over escape pairs and stops at a closing quote: the end of
+    # that string when no END line follows, which keeps a JSON line whole.
+    r'-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?!-----END )(?:[^"\\]|\\[\s\S]))*'
+    r"(?:-----END [A-Z ]*PRIVATE KEY-----)?",
+    # A JSON web token on its own: three dot-separated parts, the first
+    # starting eyJ (an encoded '{"')
+    r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+",
+    # Slack tokens: xoxa-, xoxb-, xoxp-, xoxr- and xoxs-
+    r"xox[abprs]-[A-Za-z0-9-]{10,}",
 ]
 
 # ============================================================================
