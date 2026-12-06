@@ -8,18 +8,24 @@ repairs did not. This keeps them the same way, so that a later reader (a person,
 of late repairs planned in ai-transition docs/designs/late-fix-review-2026-12-05.md) can see why
 each late repair was made, as it was sent.
 
-Where. Beside each check's own record in the build's worktree:
+Where. Beside the end review's own record folder, in the main checkout, outside the build's
+worktree (6 December 2026, after the change's independent review):
 
-- ``.guardkit/autobuild-private/root_check/repair-N-feedback.txt`` for the root check, whose
-  record is ``.guardkit/autobuild-private/root_check.json``;
-- ``.guardkit/autobuild-private/feature_check/repair-N-feedback.txt`` for the whole-feature
-  check, whose record is ``.guardkit/autobuild-private/feature_check.json``.
+- ``.guardkit/autobuild/<feature>/root_check/repair-N-feedback.txt`` for the root check;
+- ``.guardkit/autobuild/<feature>/feature_check/repair-N-feedback.txt`` for the whole-feature
+  check;
 
-N counts that check's repairs in this worktree, from 1. A file is never overwritten: a second
-repair, or a repair after the build was resumed, takes the next free number. The repair's own
-entry in its check's record names the file it wrote (``feedback_file`` in the root check run's
-``repair``; ``repair_feedback_file`` in the failed whole-feature attempt that the repair
-followed).
+next to ``.guardkit/autobuild/<feature>/end_review/repair-N-feedback.txt``. Not in the worktree:
+the builder repairs in the worktree straight after the text is saved, and a file written once
+and never rewritten must be out of the reach of the builder whose repair it describes (the rule
+for private records in ``guardkit.orchestrator.paths``, TASK-SBHO-002).
+
+N counts that check's repairs in this build, from 1. A file is never overwritten: a second
+repair, or a repair after the build was resumed, takes the next free number. A new build (a new
+worktree for the feature) first removes an earlier build's files, as the end review removes its
+own when it starts a new record. The repair's own entry in its check's record names the file,
+by its path from the repository root (``feedback_file`` in the root check run's ``repair``;
+``repair_feedback_file`` in the failed whole-feature attempt that the repair followed).
 
 What. The text saved is the text the builder is sent, the same value, written just before it
 is sent. It passes through the masking GuardKit already applies where build text may be copied
@@ -40,15 +46,12 @@ from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
-#: The folders, under the build's worktree, beside each check's own record.
-RECORDS = Path(".guardkit") / "autobuild-private"
-ROOT_CHECK_REPAIRS = RECORDS / "root_check"
-FEATURE_CHECK_REPAIRS = RECORDS / "feature_check"
-
-#: Which check, in the log's words.
+#: The two checks, by the name of their folder, and in the log's words.
+ROOT_CHECK = "root_check"
+FEATURE_CHECK = "feature_check"
 _NAMES = {
-    ROOT_CHECK_REPAIRS: "root check",
-    FEATURE_CHECK_REPAIRS: "whole-feature check",
+    ROOT_CHECK: "root check",
+    FEATURE_CHECK: "whole-feature check",
 }
 
 _FILE = re.compile(r"^repair-(\d+)-feedback\.txt$")
@@ -59,15 +62,38 @@ def _next_number(folder: Path) -> int:
     return max(numbers, default=0) + 1
 
 
-def save_sent_instructions(worktree: Path, folder: Path, sent: str) -> Optional[Dict[str, Any]]:
+def repairs_folder(repo_root: Path, feature_id: str, check: str) -> Path:
+    """Where ``check``'s saved instructions for this feature are kept: beside the end review's."""
+    from guardkit.orchestrator.end_review import record_dir
+
+    return record_dir(Path(repo_root), feature_id).parent / check
+
+
+def clear_earlier_build(repo_root: Path, feature_id: str) -> None:
+    """A new build of the feature: remove an earlier build's saved instructions. Never raises."""
+    for check in _NAMES:
+        try:
+            folder = repairs_folder(repo_root, feature_id, check)
+            if folder.is_dir():
+                for stale in folder.glob("repair-*-feedback.txt"):
+                    stale.unlink(missing_ok=True)
+        except Exception as exc:  # noqa: BLE001 - never fails or holds up a build
+            logger.warning(
+                "An earlier build's saved %s repair instructions could not be removed: %s",
+                _NAMES[check], type(exc).__name__,
+            )
+
+
+def save_sent_instructions(
+    repo_root: Path, feature_id: str, check: str, sent: str
+) -> Optional[Dict[str, Any]]:
     """Save ``sent``, the instructions about to go to the builder, as this check's next repair.
 
-    ``folder`` is :data:`ROOT_CHECK_REPAIRS` or :data:`FEATURE_CHECK_REPAIRS`. Returns what the
-    repair's record should say (``feedback_file``, the path from the worktree, and
-    ``feedback_masked`` when masking changed the text), or ``None`` when nothing could be saved.
-    Never raises.
+    ``check`` is :data:`ROOT_CHECK` or :data:`FEATURE_CHECK`. Returns what the repair's record
+    should say (``feedback_file``, the path from the repository root, and ``feedback_masked``
+    when masking changed the text), or ``None`` when nothing could be saved. Never raises.
     """
-    which = _NAMES.get(folder, str(folder))
+    which = _NAMES.get(check, str(check))
     created: Optional[Path] = None
     try:
         from guardkit.lib.secret_scrub import scrub_for_publication
@@ -75,7 +101,7 @@ def save_sent_instructions(worktree: Path, folder: Path, sent: str) -> Optional[
         text = scrub_for_publication(sent)
         if not isinstance(text, str):
             text = "" if text is None else str(text)
-        out = Path(worktree) / folder
+        out = repairs_folder(repo_root, feature_id, check)
         out.mkdir(parents=True, exist_ok=True)
         number = _next_number(out)
         while True:
@@ -88,7 +114,7 @@ def save_sent_instructions(worktree: Path, folder: Path, sent: str) -> Optional[
                 break
             except FileExistsError:
                 number += 1
-        saved: Dict[str, Any] = {"feedback_file": str(folder / path.name)}
+        saved: Dict[str, Any] = {"feedback_file": path.relative_to(Path(repo_root)).as_posix()}
         if text != sent:
             saved["feedback_masked"] = True
         logger.info("Saved the instructions sent to the %s's repair %d in %s.", which, number,

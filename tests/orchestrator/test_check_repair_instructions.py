@@ -2,8 +2,9 @@
 
 The end review already keeps the instructions for each of its repairs
 (``repair-N-feedback.txt``). The two final checks' repairs now do too, beside
-each check's own record in the worktree, so that a later reader can see why
-each repair after the last review was made. What is proved here, on the same
+the end review's folder in the main checkout and outside the build's worktree
+(where the builder works), so that a later reader can see why each repair
+after the last review was made. What is proved here, on the same
 real git repositories and real shell checks as ``test_end_root_check``, with
 ``_execute_wave`` standing in for the builder (no model is called):
 
@@ -11,8 +12,8 @@ real git repositories and real shell checks as ``test_end_root_check``, with
    and the repair's entry in ``root_check.json`` names the file;
 2. the same for a whole-feature-check repair, named in the failed attempt's
    entry in ``feature_check.json``;
-3. two repairs of the same check leave two files, and a file left in the
-   worktree from before a resume is never overwritten;
+3. two repairs of the same check leave two files, a file left from before a
+   resume is never overwritten, and a new build removes an older build's;
 4. a save that fails is logged in plain words and the repair goes on;
 5. the existing masking applies to the saved copy: a made-up credential in the
    failing check's output reaches the builder as before, and is masked in the
@@ -31,8 +32,10 @@ import pytest
 
 from guardkit.lib.secret_scrub import scrub_secrets
 from guardkit.orchestrator.check_repair_instructions import (
-    FEATURE_CHECK_REPAIRS,
-    ROOT_CHECK_REPAIRS,
+    FEATURE_CHECK,
+    ROOT_CHECK,
+    clear_earlier_build,
+    repairs_folder,
     save_sent_instructions,
 )
 from tests.orchestrator.test_end_root_check import (
@@ -56,9 +59,24 @@ FAKE_DSN = "postgresql://svc:" + "not-a-real-pw-77" + "@db.internal.test:5432/ap
 ROOT_LOG = "guardkit.orchestrator.check_repair_instructions"
 
 
-def _saved(worktree: Path, folder: Path, number: int) -> str:
+FEATURE_ID = "FEAT-D5BC"  # the id test_end_root_check's feature carries
+
+ROOT_FILE = ".guardkit/autobuild/FEAT-D5BC/root_check/repair-{}-feedback.txt"
+FEATURE_FILE = ".guardkit/autobuild/FEAT-D5BC/feature_check/repair-{}-feedback.txt"
+
+
+def _folder(repo_root: Path, check: str) -> Path:
+    return repairs_folder(repo_root, FEATURE_ID, check)
+
+
+def _saved(repo_root: Path, check: str, number: int) -> str:
     """The saved file's characters exactly as written."""
-    return (worktree / folder / f"repair-{number}-feedback.txt").read_bytes().decode("utf-8")
+    return (_folder(repo_root, check) / f"repair-{number}-feedback.txt").read_bytes().decode("utf-8")
+
+
+def _nothing_saved_in(worktree: Path) -> None:
+    """Out of the builder's reach: nothing of this change is in the worktree."""
+    assert not list(worktree.rglob("repair-*-feedback.txt"))
 
 
 def _feature_fixed(worktree: Path) -> None:
@@ -87,14 +105,18 @@ def test_a_root_check_repair_saves_the_text_it_was_sent(tmp_path: Path) -> None:
     assert len(repairs) == 1
     sent = repairs[0]["feedback"]
     assert "The project's full check failed on the finished feature" in sent
-    assert _saved(worktree, ROOT_CHECK_REPAIRS, 1) == sent
+    assert _saved(repo_root, ROOT_CHECK, 1) == sent
     runs = _root_record(worktree)["runs"]
-    assert runs[0]["repair"]["feedback_file"] == ".guardkit/autobuild-private/root_check/repair-1-feedback.txt"
+    assert runs[0]["repair"]["feedback_file"] == ROOT_FILE.format(1)
+    # Beside the end review's own folder, in the main checkout, not the worktree.
+    assert (repo_root / ROOT_FILE.format(1)).parent.parent == (
+        repo_root / ".guardkit" / "autobuild" / FEATURE_ID)
+    _nothing_saved_in(worktree)
     assert "feedback_masked" not in runs[0]["repair"]
     assert "repair" not in runs[1]
     # Nothing else changed: the build ends as it did before.
     assert result.status == "completed", result.error
-    assert not (worktree / FEATURE_CHECK_REPAIRS).exists()
+    assert not _folder(repo_root, FEATURE_CHECK).exists()
 
 
 def test_a_whole_feature_check_repair_saves_the_text_it_was_sent(tmp_path: Path) -> None:
@@ -108,16 +130,15 @@ def test_a_whole_feature_check_repair_saves_the_text_it_was_sent(tmp_path: Path)
     assert len(repairs) == 1
     sent = repairs[0]["feedback"]
     assert sent.startswith("THE WHOLE-FEATURE CHECK FAILED.")
-    assert _saved(worktree, FEATURE_CHECK_REPAIRS, 1) == sent
+    assert _saved(repo_root, FEATURE_CHECK, 1) == sent
     attempts = _feature_check_record(worktree)["attempts"]
     assert [a["passed"] for a in attempts] == [False, True]
-    assert attempts[0]["repair_feedback_file"] == (
-        ".guardkit/autobuild-private/feature_check/repair-1-feedback.txt"
-    )
+    assert attempts[0]["repair_feedback_file"] == FEATURE_FILE.format(1)
+    _nothing_saved_in(worktree)
     assert "repair_feedback_masked" not in attempts[0]
     assert "repair_feedback_file" not in attempts[1], "no repair followed the pass"
     assert result.status == "completed", result.error
-    assert not (worktree / ROOT_CHECK_REPAIRS).exists()
+    assert not _folder(repo_root, ROOT_CHECK).exists()
 
 
 # ---------------------------------------------------------------------------
@@ -134,14 +155,14 @@ def test_two_root_check_repairs_leave_two_files(tmp_path: Path) -> None:
 
     sent = [r["feedback"] for r in builder.repairs()]
     assert len(sent) == 2
-    assert [_saved(worktree, ROOT_CHECK_REPAIRS, n) for n in (1, 2)] == sent
+    assert [_saved(repo_root, ROOT_CHECK, n) for n in (1, 2)] == sent
     runs = _root_record(worktree)["runs"]
     assert [r.get("repair", {}).get("feedback_file") for r in runs] == [
-        ".guardkit/autobuild-private/root_check/repair-1-feedback.txt",
-        ".guardkit/autobuild-private/root_check/repair-2-feedback.txt",
+        ROOT_FILE.format(1),
+        ROOT_FILE.format(2),
         None,
     ]
-    assert sorted(p.name for p in (worktree / ROOT_CHECK_REPAIRS).iterdir()) == [
+    assert sorted(p.name for p in _folder(repo_root, ROOT_CHECK).iterdir()) == [
         "repair-1-feedback.txt", "repair-2-feedback.txt",
     ]
 
@@ -159,47 +180,88 @@ def test_two_whole_feature_check_repairs_leave_two_files(
 
     sent = [r["feedback"] for r in builder.repairs()]
     assert len(sent) == 2
-    assert [_saved(worktree, FEATURE_CHECK_REPAIRS, n) for n in (1, 2)] == sent
+    assert [_saved(repo_root, FEATURE_CHECK, n) for n in (1, 2)] == sent
     attempts = _feature_check_record(worktree)["attempts"]
     assert [a.get("repair_feedback_file") for a in attempts] == [
-        ".guardkit/autobuild-private/feature_check/repair-1-feedback.txt",
-        ".guardkit/autobuild-private/feature_check/repair-2-feedback.txt",
+        FEATURE_FILE.format(1),
+        FEATURE_FILE.format(2),
         None,
     ]
 
 
 def test_a_resumed_build_never_overwrites_an_earlier_repairs_text(tmp_path: Path) -> None:
-    """A resumed build keeps its worktree, and the root check's record starts
-    again from its first run. The text saved before the build stopped stays
-    as it was, and the new repair takes the next number."""
+    """A resumed build keeps its worktree (no new worktree, so nothing is
+    removed), and the root check's record starts again from its first run.
+    The text saved before the build stopped stays as it was, and the new
+    repair takes the next number."""
     repo_root, worktree = _project(tmp_path)
     earlier = "The instructions an earlier run of this build sent.\n"
-    _write(worktree, str(ROOT_CHECK_REPAIRS / "repair-1-feedback.txt"), earlier)
+    _write(repo_root, ROOT_FILE.format(1), earlier)
     feature = _feature(worktree)
     builder = _Builder(worktree, {1: _api_only_change, 2: _contract_fix})
 
     _build(repo_root, worktree, feature, builder, end_review=True)
 
-    assert _saved(worktree, ROOT_CHECK_REPAIRS, 1) == earlier
-    assert _saved(worktree, ROOT_CHECK_REPAIRS, 2) == builder.repairs()[0]["feedback"]
+    assert _saved(repo_root, ROOT_CHECK, 1) == earlier
+    assert _saved(repo_root, ROOT_CHECK, 2) == builder.repairs()[0]["feedback"]
     runs = _root_record(worktree)["runs"]
     assert runs[0]["repair"]["feedback_file"].endswith("root_check/repair-2-feedback.txt")
 
 
 def test_each_save_takes_the_next_free_number_and_never_overwrites(tmp_path: Path) -> None:
-    folder = tmp_path / ROOT_CHECK_REPAIRS
+    folder = _folder(tmp_path, ROOT_CHECK)
     folder.mkdir(parents=True)
     (folder / "repair-3-feedback.txt").write_text("kept", encoding="utf-8")
     (folder / "notes.txt").write_text("not a repair", encoding="utf-8")
 
-    first = save_sent_instructions(tmp_path, ROOT_CHECK_REPAIRS, "one\r\nwith a CRLF")
-    second = save_sent_instructions(tmp_path, ROOT_CHECK_REPAIRS, "two")
+    first = save_sent_instructions(tmp_path, FEATURE_ID, ROOT_CHECK, "one\r\nwith a CRLF")
+    second = save_sent_instructions(tmp_path, FEATURE_ID, ROOT_CHECK, "two")
 
-    assert first == {"feedback_file": ".guardkit/autobuild-private/root_check/repair-4-feedback.txt"}
-    assert second == {"feedback_file": ".guardkit/autobuild-private/root_check/repair-5-feedback.txt"}
-    assert _saved(tmp_path, ROOT_CHECK_REPAIRS, 3) == "kept"
-    assert _saved(tmp_path, ROOT_CHECK_REPAIRS, 4) == "one\r\nwith a CRLF"
-    assert _saved(tmp_path, ROOT_CHECK_REPAIRS, 5) == "two"
+    assert first == {"feedback_file": ROOT_FILE.format(4)}
+    assert second == {"feedback_file": ROOT_FILE.format(5)}
+    assert _saved(tmp_path, ROOT_CHECK, 3) == "kept"
+    assert _saved(tmp_path, ROOT_CHECK, 4) == "one\r\nwith a CRLF"
+    assert _saved(tmp_path, ROOT_CHECK, 5) == "two"
+
+
+def test_a_new_build_removes_an_older_builds_saved_instructions(tmp_path: Path) -> None:
+    for check in (ROOT_CHECK, FEATURE_CHECK):
+        _write(tmp_path, str(_folder(tmp_path, check).relative_to(tmp_path) / "repair-1-feedback.txt"),
+               "an older build's\n")
+    _write(tmp_path, ".guardkit/autobuild/FEAT-D5BC/root_check/notes.txt", "not a repair\n")
+    _write(tmp_path, ".guardkit/autobuild/FEAT-OTHER/root_check/repair-1-feedback.txt", "another feature's\n")
+
+    clear_earlier_build(tmp_path, FEATURE_ID)
+
+    assert not list(_folder(tmp_path, ROOT_CHECK).glob("repair-*"))
+    assert not list(_folder(tmp_path, FEATURE_CHECK).glob("repair-*"))
+    assert (_folder(tmp_path, ROOT_CHECK) / "notes.txt").exists()
+    assert (tmp_path / ".guardkit/autobuild/FEAT-OTHER/root_check/repair-1-feedback.txt").exists()
+    clear_earlier_build(tmp_path / "nothing-here", FEATURE_ID)  # nothing to remove: no error
+
+
+def test_the_feature_orchestrator_clears_them_when_it_makes_a_new_worktree(tmp_path: Path) -> None:
+    import contextlib
+    from unittest.mock import MagicMock
+
+    from guardkit.orchestrator.feature_orchestrator import FeatureOrchestrator
+    from guardkit.worktrees import Worktree
+
+    stale = tmp_path / ROOT_FILE.format(1)
+    _write(tmp_path, ROOT_FILE.format(1), "an older build's\n")
+    orchestrator = MagicMock()
+    orchestrator.repo_root = tmp_path
+    orchestrator._worktree_manager.create.return_value = Worktree(
+        task_id=FEATURE_ID, branch_name=f"autobuild/{FEATURE_ID}",
+        path=tmp_path / ".guardkit" / "worktrees" / FEATURE_ID, base_branch="main",
+    )
+    # Only the worktree creation matters here; what follows it needs a real
+    # feature and is not under test.
+    with contextlib.suppress(Exception):
+        FeatureOrchestrator._create_new_worktree(orchestrator, MagicMock(), FEATURE_ID, "main")
+
+    orchestrator._worktree_manager.create.assert_called_once()
+    assert not stale.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +274,7 @@ def test_a_root_check_repair_goes_on_when_its_text_cannot_be_saved(
 ) -> None:
     repo_root, worktree = _project(tmp_path)
     # A file where the folder should be: the save cannot make its folder.
-    _write(worktree, str(ROOT_CHECK_REPAIRS), "in the way\n")
+    _write(repo_root, str(_folder(repo_root, ROOT_CHECK).relative_to(repo_root)), "in the way\n")
     feature = _feature(worktree)
     builder = _Builder(worktree, {1: _api_only_change, 2: _contract_fix})
 
@@ -254,7 +316,7 @@ def test_a_whole_feature_check_repair_goes_on_when_saving_raises(
         "The instructions sent to the whole-feature check's repair could not be saved, so this "
         "repair goes on without a saved copy of them: RuntimeError"
     ) in warnings
-    assert not list((worktree / FEATURE_CHECK_REPAIRS).glob("repair-*")), "no part-written copy"
+    assert not list(_folder(repo_root, FEATURE_CHECK).glob("repair-*")), "no part-written copy"
 
 
 def test_a_failed_write_leaves_no_part_written_copy(tmp_path: Path) -> None:
@@ -277,10 +339,10 @@ def test_a_failed_write_leaves_no_part_written_copy(tmp_path: Path) -> None:
         return _Full()
 
     with patch.object(Path, "open", opens_then_cannot_write):
-        saved = save_sent_instructions(tmp_path, ROOT_CHECK_REPAIRS, "the instructions")
+        saved = save_sent_instructions(tmp_path, FEATURE_ID, ROOT_CHECK, "the instructions")
 
     assert saved is None
-    assert list((tmp_path / ROOT_CHECK_REPAIRS).iterdir()) == []
+    assert list(_folder(tmp_path, ROOT_CHECK).iterdir()) == []
 
 
 # ---------------------------------------------------------------------------
@@ -307,7 +369,7 @@ def test_a_credential_in_the_failing_output_is_masked_in_the_saved_copy_only(tmp
     sent = builder.repairs()[0]["feedback"]
     # The builder is sent the check's output as before, unmasked.
     assert FAKE_TOKEN in sent and "not-a-real-pw-77" in sent
-    saved = _saved(worktree, ROOT_CHECK_REPAIRS, 1)
+    saved = _saved(repo_root, ROOT_CHECK, 1)
     assert saved == scrub_secrets(sent)
     assert FAKE_TOKEN not in saved and "not-a-real-pw-77" not in saved
     assert "ghp_***" in saved
@@ -322,12 +384,9 @@ def test_a_credential_in_the_failing_output_is_masked_in_the_saved_copy_only(tmp
 def test_the_masking_on_a_made_up_value_for_the_whole_feature_check(tmp_path: Path) -> None:
     sent = f"THE WHOLE-FEATURE CHECK FAILED.\n\nstderr (last 50 lines):\ncalled with {FAKE_KEY}\n"
 
-    saved = save_sent_instructions(tmp_path, FEATURE_CHECK_REPAIRS, sent)
+    saved = save_sent_instructions(tmp_path, FEATURE_ID, FEATURE_CHECK, sent)
 
-    assert saved == {
-        "feedback_file": ".guardkit/autobuild-private/feature_check/repair-1-feedback.txt",
-        "feedback_masked": True,
-    }
-    text = _saved(tmp_path, FEATURE_CHECK_REPAIRS, 1)
+    assert saved == {"feedback_file": FEATURE_FILE.format(1), "feedback_masked": True}
+    text = _saved(tmp_path, FEATURE_CHECK, 1)
     assert FAKE_KEY not in text
     assert text == sent.replace(FAKE_KEY, "sk-***")

@@ -65,8 +65,9 @@ from guardkit.orchestrator.stale_test_attribution import (
 )
 from guardkit.orchestrator.repair_round import RepairRound, begin_repair_round
 from guardkit.orchestrator.check_repair_instructions import (
-    FEATURE_CHECK_REPAIRS,
-    ROOT_CHECK_REPAIRS,
+    FEATURE_CHECK,
+    ROOT_CHECK,
+    clear_earlier_build as clear_earlier_check_repair_instructions,
     save_sent_instructions,
 )
 from guardkit.orchestrator.feature_check import (
@@ -1102,6 +1103,9 @@ class FeatureOrchestrator:
             # A new feature worktree is a new build: an older build's capture
             # of the Coach's binding documents (same name) must not be reused.
             AutoBuildOrchestrator.discard_coach_documents_snapshot(worktree.path)
+            # Nor an older build's saved check-repair instructions (6 December
+            # 2026). Never raises.
+            clear_earlier_check_repair_instructions(self.repo_root, feature_id)
         except WorktreeCreationError as e:
             raise FeatureOrchestrationError(
                 f"Failed to create worktree for {feature_id}: {e}"
@@ -2221,7 +2225,7 @@ The detailed specifications are in the task markdown file.
             # Saved as sent, the same text, and named in the failed attempt's
             # record (5 December 2026). Never fails the repair.
             saved_feedback = save_sent_instructions(
-                Path(worktree.path), FEATURE_CHECK_REPAIRS, feedback
+                self.repo_root, feature.id, FEATURE_CHECK, feedback
             )
             if saved_feedback:
                 attempt.repair_instructions = saved_feedback
@@ -2394,7 +2398,7 @@ The detailed specifications are in the task markdown file.
             # December 2026, check_repair_instructions). Never fails the repair.
             feedback = end_root_check_feedback(result)
             saved_feedback = save_sent_instructions(
-                Path(worktree.path), ROOT_CHECK_REPAIRS, feedback
+                self.repo_root, feature.id, ROOT_CHECK, feedback
             )
             started = time.monotonic()
             wave_result = repair_last_task(
