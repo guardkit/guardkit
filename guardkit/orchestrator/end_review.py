@@ -749,6 +749,8 @@ def _keep_model_record(copy: Path, orchestrator: Any, feature: Any, round_number
     after a resume keeps the earlier record and goes to ``turn_<round>-2``, ``-3`` and so on.
     A record never fails a review: anything that cannot be moved is logged and left.
     """
+    from guardkit.orchestrator.sdk_debug import exclude_record_folders_from_git
+
     try:
         records = copy / "code" / ".guardkit" / "autobuild" / str(feature.id) / "sdk_debug"
         if not records.is_dir():
@@ -756,6 +758,8 @@ def _keep_model_record(copy: Path, orchestrator: Any, feature: Any, round_number
         kept = Path(orchestrator.repo_root) / ".guardkit" / "autobuild" / str(feature.id) / "sdk_debug"
         for record in sorted(p for p in records.iterdir() if p.is_dir()):
             kept.mkdir(parents=True, exist_ok=True)
+            # The kept record is outside the copy, so git in the build's folder is told to skip it too.
+            exclude_record_folders_from_git(orchestrator.repo_root)
             target, number = kept / record.name, 1
             while target.exists():
                 number += 1

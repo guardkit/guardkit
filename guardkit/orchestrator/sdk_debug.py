@@ -605,6 +605,63 @@ def _maybe_inline_raw(payload: dict[str, Any], event: Any) -> None:
         payload["raw"] = repr(raw)
 
 
+#: The line added to a working copy's own git exclude file. With no leading
+#: slash it matches every folder of that name, so a task's record, an earlier
+#: round's ``round-<N>/sdk_debug/`` and the end review's kept record are all
+#: covered by one line.
+GIT_EXCLUDE_LINE = "sdk_debug/"
+
+_git_exclude_lock = threading.Lock()
+
+
+def exclude_record_folders_from_git(workspace_root: Union[str, Path]) -> None:
+    """Make sure the working copy's own git exclude file holds ``sdk_debug/``.
+
+    Decided on 5 December 2026: a builder that runs ``git add -A`` must not
+    pick up its own attempt record. The exclude file is git's list of ignored
+    paths kept inside the git folder and never committed; the tracked
+    ``.gitignore`` is never touched. A linked working copy uses the main
+    repository's shared exclude file, so the file is found with
+    ``git rev-parse --git-path info/exclude``. It is created when missing, and
+    the line is added only when it is not already there.
+
+    A folder that is not a git working copy gets nothing written. This never
+    raises: on any failure it logs a warning and recording carries on.
+    """
+    try:
+        result = run_git(
+            ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
+            cwd=workspace_root,
+            timeout=5,
+            check=False,
+        )
+        answer = (result.stdout or "").strip() if result.returncode == 0 else ""
+        if not answer:
+            return  # not a git working copy: nothing to protect
+        exclude = Path(answer)
+        if not exclude.is_absolute():
+            exclude = Path(workspace_root) / exclude
+        with _git_exclude_lock:
+            try:
+                existing = exclude.read_text(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                existing = ""
+            if any(line.strip() == GIT_EXCLUDE_LINE for line in existing.splitlines()):
+                return
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            with exclude.open("a", encoding="utf-8") as fh:
+                if existing and not existing.endswith("\n"):
+                    fh.write("\n")
+                fh.write(GIT_EXCLUDE_LINE + "\n")
+    except Exception as exc:  # noqa: BLE001 - never stop the recording
+        logger.warning(
+            "sdk_debug: could not add %s to the git exclude file for %s: %s",
+            GIT_EXCLUDE_LINE,
+            workspace_root,
+            exc,
+        )
+
+
 def preserve_prompt(
     workspace_root: Union[str, Path],
     task_id: str,
@@ -663,6 +720,7 @@ def preserve_prompt(
             # the same turn does not clobber a previously-written role.
             shutil.rmtree(debug_dir, ignore_errors=True)
         debug_dir.mkdir(parents=True, exist_ok=True)
+        exclude_record_folders_from_git(workspace_root)
 
         # Redact prompt before writing (fail-closed: no raw payload on error)
         prompt_path = debug_dir / "prompt.txt"
@@ -1395,6 +1453,8 @@ __all__ = [
     "preservation_enabled_for_repo",
     "compute_debug_dir",
     "preserve_prompt",
+    "exclude_record_folders_from_git",
+    "GIT_EXCLUDE_LINE",
     "preserve_event",
     "preserve_event_checked",
     "SdkDebugPreservationError",
