@@ -88,6 +88,20 @@ SCRATCH_FOLDER = ".review-scratch"
 FINDINGS_FILE = "findings.txt"
 FAULTS_FROM_FINDINGS = "findings file"
 
+#: 12 December 2026 (ai-transition docs/designs/end-review-first-visit-2026-12-12.md): the review's one sentence on
+#: a screen. TypeScript watch (FEAT-75D2) merged with a decorative panel covering its ask button on a first visit.
+#: Its review's round 1 found no browser and drove the screen in a test renderer with a dispatched click; round 2
+#: opened it in a browser only before a profile existed, when the button is not shown; the builder's own browser
+#: test dispatched the click on purpose. The next build's review (FEAT-19AC) pressed the same kind of button with a
+#: real click and found the fault. The sentence names no tool: the review uses whatever the project's own screen
+#: tests use, and a request that names no screen asks for nothing more.
+FIRST_VISIT = (
+    "Where the request names a screen and a control a person uses on it, open that screen as a new user first "
+    "meets it (a fresh start with no earlier runs or calls, holding only what the request says must exist first), "
+    "with the same tool and set-up the project's own screen tests use, and use the control as a person would: a "
+    "real click or key press that fails if anything covers or disables it, never a dispatched event or a direct call."
+)
+
 #: Where the request is, when Forge planned the feature.
 REQUEST_FOLDER = "feature_spec_inputs"
 
@@ -841,6 +855,8 @@ running (a server, a stub, a watcher, a background install or test run) as soon 
 returns. So start a stub and the call that uses it in the same command, for example \
 `<start the stub> & sleep 1; <run the call against it>; kill $!`, and do not start anything in the \
 background to use in a later command.
+
+{FIRST_VISIT}
 
 Use the time you have to check the feature thoroughly. In the last ten minutes before your \
 tool use stops, each tool result ends with the minutes left. After that you write your answer and can \

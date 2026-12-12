@@ -949,6 +949,31 @@ def test_the_prompt_names_the_scratch_folder_the_shell_rule_the_time_and_the_fin
     assert prompt.rstrip().endswith("Do not write any other lines after the list.")
 
 
+# --- a screen the request names is opened as a new user meets it (12 December 2026) -----------------------
+# ai-transition docs/designs/end-review-first-visit-2026-12-12.md: FEAT-75D2 merged with its ask button covered on a
+# first visit; the review that missed it never pressed the button with a real click, the one that caught it did.
+
+
+def test_the_prompt_asks_for_a_first_visit_and_a_real_click_where_the_request_names_a_screen() -> None:
+    prompt = end_review.build_prompt(_feature(), "Count users per day.", "## The change", 1)
+
+    assert prompt.count(end_review.FIRST_VISIT) == 1
+    assert end_review.FIRST_VISIT.startswith("Where the request names a screen and a control a person uses on it")
+    assert "a fresh start with no earlier runs or calls" in end_review.FIRST_VISIT
+    assert "the same tool and set-up the project's own screen tests use" in end_review.FIRST_VISIT
+    assert "fails if anything covers or disables it, never a dispatched event or a direct call" in end_review.FIRST_VISIT
+    # One sentence, naming no tool or framework.
+    assert end_review.FIRST_VISIT.count(". ") == 0 and end_review.FIRST_VISIT.endswith(".")
+    for name in ("playwright", "cypress", "selenium", "puppeteer", "chromium", "react", "flutter"):
+        assert name not in end_review.FIRST_VISIT.lower()
+    # It sits after the shell rule (a browser and the product it opens start in one command) and before the time.
+    assert (prompt.index("to use in a later command.") < prompt.index(end_review.FIRST_VISIT)
+            < prompt.index("Use the time you have"))
+    # Round 2 gets it too, and the answer's form is unchanged and still last.
+    assert end_review.FIRST_VISIT in end_review.build_prompt(_feature(), "Count users per day.", "## The change", 2)
+    assert prompt.rstrip().endswith("Do not write any other lines after the list.")
+
+
 def _stopped_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, findings: Optional[str],
                     ends: Any) -> Dict[str, Any]:
     """One real ``_review_once`` whose model session writes ``findings`` to its findings file
