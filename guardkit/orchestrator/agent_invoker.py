@@ -3214,12 +3214,15 @@ class AgentInvoker:
             self.sdk_timeout_seconds = original_timeout
 
     async def invoke_end_review(
-        self, feature_id: str, round_number: int, prompt: str, seconds: int, grace_seconds: int
+        self, feature_id: str, round_number: int, prompt: str, seconds: int, grace_seconds: int,
+        shell_settings: Optional[Dict[str, str]] = None,
     ) -> Optional[str]:
         """The end review's one model session (``end_review.py``, 12 November 2026).
 
         The local reviewer seat with a shell, in the throwaway copy this invoker
         was built on. Returns the answer's text, or ``None`` when it gave none.
+        ``shell_settings`` (12 December 2026): names and values set in the
+        review's shell alone, the whole-feature check's model address and name.
         """
         from guardkit.orchestrator.coach_output_parser import (
             _collect_assistant_reasoning,
@@ -3249,6 +3252,7 @@ class AgentInvoker:
                 # 24 November 2026: in its last ten minutes its tool results say the minutes left, and a command
                 # near the cut-off is limited to the time left (guardkitfactory's clock).
                 review_clock=True,
+                shell_settings=shell_settings,
             )
             if result_tuple is None:
                 return None
@@ -4912,6 +4916,7 @@ The builder's concerns, what it says remains, and the files git saw it create an
         shell_role: Optional[str] = None,
         answer_grace_seconds: int = 0,
         review_clock: bool = False,
+        shell_settings: Optional[Dict[str, str]] = None,
     ) -> Optional[Tuple[None, List[HarnessEvent]]]:
         """Low-level SDK invocation with role-based permissions.
 
@@ -5007,6 +5012,11 @@ The builder's concerns, what it says remains, and the files git saw it create an
                 tool result in its last ten minutes ends with the minutes left before tool use stops,
                 and a command near the cut-off is limited to the time left.
                 ``False`` (the default) changes nothing.
+            shell_settings: 12 December 2026. Names and values set in this
+                invocation's shell alone (``select_harness``'s
+                ``shell_settings``): the end review's ``FACTORY_MODEL_URL``
+                and ``FACTORY_MODEL_NAME``. ``None`` or empty (the default)
+                changes nothing.
 
         Returns:
             ``None`` by default. ``(None, harness_events)`` when
@@ -5195,6 +5205,8 @@ The builder's concerns, what it says remains, and the files git saw it create an
                 **({"shell_role": shell_role} if shell_role is not None else {}),
                 # 24 November 2026: only when asked for (the end review).
                 **({"review_clock": True} if review_clock else {}),
+                # 12 December 2026: only when given (the end review's model settings).
+                **({"shell_settings": dict(shell_settings)} if shell_settings else {}),
             )
 
             if tool_counter is not None:

@@ -917,6 +917,7 @@ def _build_backend_with_optional_cap(
     launch_scratch_root: Path | None = None,
     read_only: bool = False,
     shell_role: str | None = None,
+    shell_settings: dict[str, str] | None = None,
 ) -> Any:
     """Call ``build_autobuild_backend``, forwarding the gather cap defensively.
 
@@ -1027,6 +1028,19 @@ def _build_backend_with_optional_cap(
                 "own home and temporary folders; install the matching Factory "
                 "revision.",
                 shell_role,
+            )
+    # 12 December 2026 (ai-transition docs/designs/end-review-real-model-call-
+    # 2026-12-12.md): settings for this one shell (the end review's model
+    # address and name). An older factory cannot set them; the review then
+    # runs without them, as before, and the log says so.
+    if shell_settings:
+        if _factory_accepts_kwarg(factory, "shell_settings"):
+            kwargs["shell_settings"] = dict(shell_settings)
+        else:
+            logger.warning(
+                "The installed guardkitfactory cannot set %s in the shell; "
+                "install the matching Factory revision.",
+                ", ".join(sorted(shell_settings)),
             )
     return factory(worktree, **kwargs)
 
@@ -1182,6 +1196,11 @@ def select_harness(
     # stops, and a command near the cut-off is limited to the time left. Popped here like
     # ``shell_role``; the SDK harness has no such hook and runs as before.
     review_clock = bool(harness_kwargs.pop("review_clock", False))
+    # 12 December 2026 (ai-transition docs/designs/end-review-real-model-call-
+    # 2026-12-12.md): names and values for the shell alone (the end review's
+    # FACTORY_MODEL_URL and FACTORY_MODEL_NAME). Popped here like
+    # ``review_clock``; the SDK harness gets them as environment additions.
+    shell_settings = dict(harness_kwargs.pop("shell_settings", None) or {})
     if shell_role_override is not None and shell_role_override not in SHELL_ROLES:
         raise ValueError(
             f"select_harness: shell_role must be one of {', '.join(SHELL_ROLES)}, "
@@ -1248,6 +1267,8 @@ def select_harness(
         # is not installed and the user is on the langgraph path.
         from guardkit.orchestrator.harness.sdk_harness import ClaudeSDKHarness
 
+        if shell_settings:
+            sdk_env = {**(sdk_env or {}), **shell_settings}
         if sdk_env is not None:
             harness_kwargs["env"] = sdk_env
         # 31 October 2026: the reviewer's tool list is enforced on Claude too,
@@ -1386,6 +1407,7 @@ def select_harness(
             launch_scratch_root,
             read_only=read_only,
             shell_role=shell_role_override or shell_role_for(harness_role),
+            **({"shell_settings": shell_settings} if shell_settings else {}),
         )
         # TASK-FIX-SPECINVOKE01: forward ``on_model_activity`` only when the
         # installed guardkitfactory's signature accepts it; drop-with-WARNING

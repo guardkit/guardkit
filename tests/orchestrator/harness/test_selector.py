@@ -1462,6 +1462,37 @@ class TestBuildBackendWithOptionalCap:
         warnings = [r.getMessage() for r in caplog.records]
         assert any("scratch folder" in m for m in warnings)
 
+    def test_shell_settings_reach_a_factory_that_accepts_them(self) -> None:
+        """12 December 2026: the end review's model address and name."""
+        received: dict[str, Any] = {}
+
+        def new_factory(worktree: Any, **kwargs: Any) -> str:
+            received.update(kwargs)
+            return "backend"
+
+        settings = {"FACTORY_MODEL_URL": "http://127.0.0.1:9/v1", "FACTORY_MODEL_NAME": "product-check"}
+        _build_backend_with_optional_cap(new_factory, Path("/tmp/wt"), None, shell_settings=settings)
+        assert received["shell_settings"] == settings
+
+        received.clear()
+        _build_backend_with_optional_cap(new_factory, Path("/tmp/wt"), None)
+        assert "shell_settings" not in received
+
+    def test_stale_factory_runs_without_the_shell_settings_and_warns(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(
+            logging.WARNING, logger="guardkit.orchestrator.harness.selector"
+        ):
+            result = _build_backend_with_optional_cap(
+                _old_factory_no_cap, Path("/tmp/wt"), None,
+                shell_settings={"FACTORY_MODEL_URL": "http://127.0.0.1:9/v1"},
+            )
+
+        assert result is not None  # no TypeError
+        warnings = [r.getMessage() for r in caplog.records]
+        assert any("cannot set FACTORY_MODEL_URL in the shell" in m for m in warnings)
+
 
 class TestProvidedScratchRoot:
     """3 October 2026: the scratch folder counts only when the backend says

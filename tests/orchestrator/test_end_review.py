@@ -1475,3 +1475,63 @@ def test_keeping_the_model_record_never_fails_the_review(tmp_path: Path) -> None
     # No repo_root: the record cannot be placed, and nothing is raised.
     end_review._keep_model_record(copy, SimpleNamespace(), _feature(), 1)
     assert (copy / "code" / ".guardkit" / "autobuild" / FEATURE_ID / "sdk_debug").is_dir()
+
+
+# --- settings for one shell: the route (12 December 2026) ----------------------------------------
+# ai-transition docs/designs/end-review-model-call-pass-2026-12-12.md: the end review's model-call
+# pass gets the whole-feature check's FACTORY_MODEL_URL and FACTORY_MODEL_NAME in its shell alone.
+# The invoker forwards them to the selector, which hands them to guardkitfactory's backend.
+
+LOCAL_MODEL_URL = "http://127.0.0.1:9/v1"
+
+
+def test_the_end_review_session_passes_its_shell_settings_to_the_harness(tmp_path: Path) -> None:
+    invoker = AgentInvoker(worktree_path=tmp_path, max_turns_per_agent=1, sdk_timeout_seconds=10)
+    settings = {"FACTORY_MODEL_URL": LOCAL_MODEL_URL, "FACTORY_MODEL_NAME": "product-check"}
+    with patch.object(invoker, "_invoke_with_role", return_value=None) as invoke:
+        asyncio.run(invoker.invoke_end_review(FEATURE_ID, 1, "check the model call", 60, 5, shell_settings=settings))
+    assert invoke.call_args.kwargs["shell_settings"] == settings
+    with patch.object(invoker, "_invoke_with_role", return_value=None) as invoke:
+        asyncio.run(invoker.invoke_end_review(FEATURE_ID, 1, "review the feature", 60, 5))
+    assert invoke.call_args.kwargs["shell_settings"] is None
+
+
+def test_shell_settings_reach_the_real_shell_of_that_session_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the real invoker and selector to guardkitfactory's backend, stopped once the
+    harness is built: the session given the settings has the two and no key; another session
+    through the same invoker has neither."""
+    factory = pytest.importorskip("guardkitfactory.harness")
+    from guardkit.orchestrator.harness import selector
+    from tests.conftest import M0_FLEET_SEAT
+
+    shells: List[Dict[str, str]] = []
+
+    class _Stop(Exception):
+        pass
+
+    class _Recording(factory.LangGraphHarness):  # type: ignore[name-defined, misc]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            shells.append(dict(kwargs["backend"].default._env))
+            raise _Stop()
+
+    monkeypatch.setattr(factory, "LangGraphHarness", _Recording)
+    monkeypatch.setattr(selector, "_AUTO_DCODE_PROFILE", None)
+    monkeypatch.setenv("GUARDKIT_HARNESS", "langgraph")
+    monkeypatch.setenv("OPENAI_BASE_URL", LOCAL_MODEL_URL)
+    monkeypatch.setenv("OPENAI_API_KEY", "local-fleet-placeholder")
+    worktree = _repo(tmp_path / "wt")
+    invoker = AgentInvoker(worktree_path=worktree, max_turns_per_agent=1, sdk_timeout_seconds=60,
+                           model_name=M0_FLEET_SEAT)
+    settings = {"FACTORY_MODEL_URL": LOCAL_MODEL_URL, "FACTORY_MODEL_NAME": "product-check"}
+
+    with pytest.raises(Exception):  # noqa: B017 - stopped on purpose once the harness is built
+        asyncio.run(invoker.invoke_end_review(FEATURE_ID, 1, "check the model call", 60, 5, shell_settings=settings))
+    with pytest.raises(Exception):  # noqa: B017
+        asyncio.run(invoker.invoke_end_review(FEATURE_ID, 1, "review the feature", 60, 5))
+
+    given, other = shells
+    assert {k: given[k] for k in settings} == settings
+    assert "OPENAI_API_KEY" not in given and "OPENAI_BASE_URL" not in given
+    assert not set(settings) & set(other)
