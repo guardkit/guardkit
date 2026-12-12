@@ -729,6 +729,36 @@ def _strip_orchestrator_managed_paths(
     return stripped
 
 
+def _read_builder_report(candidates: Sequence[Path]) -> Tuple[Optional[Dict[str, Any]], str]:
+    """The report the builder wrote itself, and "read", "missing" or "unreadable".
+
+    The first of ``candidates`` holding a JSON object is the builder's file; as
+    in the recovery of promises below, one that cannot be read is passed over.
+    "unreadable" when some exist and none can be read.
+    """
+    found = "missing"
+    for candidate in candidates:
+        if not candidate.exists():
+            continue
+        try:
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            return data, "read"
+        found = "unreadable"
+    return None, found
+
+
+def _builder_concerns(value: Any) -> List[Any]:
+    """The builder's ``concerns`` as a list, as it wrote them, empty entries left out."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if item not in (None, "", [], {}) and not (isinstance(item, str) and not item.strip())]
+
+
 # =========================================================================
 # Partial Data Extraction (TASK-CRV-1540)
 # =========================================================================
@@ -6061,6 +6091,15 @@ The builder's concerns, what it says remains, and the files git saw it create an
             )
             if repo_root_fallback != player_report_path:
                 candidate_paths.append(repo_root_fallback)
+
+        # 12 December 2026 (builder concerns kept): the builder's own concerns,
+        # what it saw and did not fix, are kept whatever else came through. This
+        # report replaces the builder's file, and until now always said
+        # ``"concerns": []``. ``builder_report_file`` says whether the file was
+        # read, so an empty list can be told apart from a report never written.
+        own_report, report["builder_report_file"] = _read_builder_report(candidate_paths)
+        if own_report is not None:
+            report["concerns"] = _builder_concerns(own_report.get("concerns"))
 
         for candidate in candidate_paths:
             if not report.get("completion_promises") and candidate.exists():
