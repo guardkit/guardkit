@@ -248,6 +248,13 @@ class FeatureCheckAttempt:
     #: Written by :meth:`to_dict` as ``repair_feedback_file`` and
     #: ``repair_feedback_masked``, only when set.
     repair_instructions: Dict[str, Any] = field(default_factory=dict)
+    #: What the factory's own pass-through saw of the check's calls to the
+    #: model at ``FACTORY_MODEL_URL`` (12 December 2026,
+    #: ``model_call_relay``): ``calls``, ``failed`` and ``refusals``, each with
+    #: the server's status and its own message. Empty when the check was not
+    #: given the model, or the pass-through could not start. Written by
+    #: :meth:`to_dict` as ``model_calls``, only when set.
+    model_calls: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def resolved_outcome(self) -> str:
@@ -307,6 +314,8 @@ class FeatureCheckAttempt:
             "run_evidence": dict(self.run_evidence),
             # Only when a repair followed and its instructions were saved.
             **{f"repair_{key}": value for key, value in (self.repair_instructions or {}).items()},
+            # Only when the check was given the model through the pass-through.
+            **({"model_calls": dict(self.model_calls)} if self.model_calls else {}),
         }
 
 
@@ -490,6 +499,7 @@ def attempt_facts(attempt: "FeatureCheckAttempt") -> Dict[str, Any]:
         "failure_reason": attempt.failure_reason,
         "stdout_tail": attempt.stdout_tail or "",
         "stderr_tail": attempt.stderr_tail or "",
+        "model_calls": dict(getattr(attempt, "model_calls", None) or {}),
     }
 
 
@@ -572,6 +582,7 @@ def whole_feature_check_record(
         candidate_sha=facts["candidate_sha"],
         command=facts["command"],
         failure_reason=facts["failure_reason"],
+        model_calls=facts["model_calls"],
     )
     return record
 
@@ -1154,6 +1165,79 @@ def feature_request_words(feature: Any, worktree_root: Optional[Path] = None) ->
     return "\n\n".join(parts).strip()
 
 
+def _refusal_status(entry: Dict[str, Any]) -> str:
+    status = entry.get("status")
+    return str(status) if status is not None else "no reply"
+
+
+def model_refusal_lines(model_calls: Optional[Dict[str, Any]]) -> List[str]:
+    """The repair's paragraph on the check's refused model calls, or ``[]``.
+
+    Plain words, the server's own message quoted whole (as the pass-through
+    kept it), one line per different refusal with how often it came. Nothing
+    is said when no call to the factory's model failed.
+    """
+    if not isinstance(model_calls, dict):
+        return []
+    refusals = [r for r in model_calls.get("refusals") or [] if isinstance(r, dict)]
+    if not refusals:
+        return []
+    calls = int(model_calls.get("calls") or 0)
+    failed = int(model_calls.get("failed") or 0)
+    lines = [
+        "THE FACTORY'S MODEL REFUSED CALLS DURING THIS CHECK.",
+        "",
+        f"The check called the model at FACTORY_MODEL_URL {calls} time(s), and "
+        f"{failed} of those calls got an error reply. The factory passed every "
+        "call on unchanged and kept each error reply. Below is the model "
+        "server's own message for each, exactly as the server sent it; the "
+        "check's output may word the same failure differently. A reply in the "
+        "400s means the server refused the request as it was sent.",
+    ]
+    for entry in refusals:
+        times = int(entry.get("count") or 1)
+        lines.append(
+            f"  - {_refusal_status(entry)} to {entry.get('method')} {entry.get('path')}"
+            f" ({times} time{'s' if times != 1 else ''}): {entry.get('message')}"
+        )
+    not_kept = int(model_calls.get("refusals_not_kept") or 0)
+    if not_kept:
+        lines.append(f"  - and {not_kept} more error repl(ies) with other messages, not kept")
+    return lines
+
+
+#: How much of the server's message the owner's one-line reason carries.
+OWNER_MESSAGE_LIMIT = 300
+
+
+def model_refusal_sentence(model_calls: Optional[Dict[str, Any]]) -> Optional[str]:
+    """One plain sentence for the owner when the check's model calls failed.
+
+    ``None`` when none did. The server's message is passed through the
+    publication scrub and bounded, because this sentence travels beyond the
+    sandbox (the build's error and Forge's failure reason).
+    """
+    if not isinstance(model_calls, dict):
+        return None
+    refusals = [r for r in model_calls.get("refusals") or [] if isinstance(r, dict)]
+    if not refusals:
+        return None
+    from guardkit.lib.secret_scrub import scrub_for_publication
+
+    first = refusals[0]
+    message = " ".join(str(first.get("message") or "").split())
+    message = scrub_for_publication(message) or ""
+    if len(message) > OWNER_MESSAGE_LIMIT:
+        message = message[:OWNER_MESSAGE_LIMIT] + CUT_MARK
+    others = len(refusals) - 1 + int(model_calls.get("refusals_not_kept") or 0)
+    return (
+        f"the factory's model refused {int(model_calls.get('failed') or 0)} of the "
+        f"{int(model_calls.get('calls') or 0)} call(s) the check made in its last "
+        f"attempt; the model server said: {_refusal_status(first)} {message}"
+        + (f" (and {others} other different error repl(ies))" if others else "")
+    )
+
+
 def build_feature_check_feedback(
     attempt: FeatureCheckAttempt,
     *,
@@ -1193,6 +1277,9 @@ def build_feature_check_feedback(
         "",
         f"Result: {reason}",
     ]
+    refusals = model_refusal_lines(getattr(attempt, "model_calls", None))
+    if refusals:
+        sections += ["", *refusals]
 
     output = "\n\n".join(
         part
@@ -1246,6 +1333,8 @@ __all__ = [
     "MODEL_URL_SETTING",
     "build_feature_check_feedback",
     "factory_model_settings",
+    "model_refusal_lines",
+    "model_refusal_sentence",
     "candidate_sha",
     "feature_request_words",
     "load_feature_check_declaration",

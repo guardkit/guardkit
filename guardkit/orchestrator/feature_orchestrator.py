@@ -80,6 +80,8 @@ from guardkit.orchestrator.feature_check import (
     candidate_sha as feature_check_candidate_sha,
     factory_model_settings,
     feature_request_words,
+    model_refusal_sentence,
+    MODEL_URL_SETTING as FEATURE_CHECK_MODEL_URL_SETTING,
     load_feature_check_declaration,
     merge_not_checked,
     parse_project_check_line,
@@ -96,6 +98,10 @@ from guardkit.orchestrator.feature_check import (
     FAILURE_KIND_TIMED_OUT,
     PUBLIC_LABEL as FEATURE_CHECK_LABEL,
     output_size as feature_check_output_size,
+)
+from guardkit.orchestrator.model_call_relay import (
+    loopback_proxy_bypass,
+    start_model_call_relay,
 )
 from guardkit.orchestrator.code_checks import (
     build_code_checks_summary,
@@ -651,6 +657,11 @@ class FeatureOrchestrator:
         # ``_execute_wave`` threads it to each task beside ``smoke_command``;
         # every other wave sees None.
         self._feature_check_repair_for_wave: Optional[FeatureCheckRepair] = None
+        # The owner's sentence when the whole-feature check failed the feature
+        # and its last attempt's calls to the factory's model were refused
+        # (12 December 2026, model_call_relay). The finaliser sends it to
+        # Forge on the one stdout line Forge reads. None otherwise.
+        self._feature_check_model_refusal: Optional[str] = None
         # Per task, the non-protected files its gate-driven repair rounds
         # showed the reviewer on the turns it approved, in memory only (20
         # October 2026; repair_round.py). The next re-open carries them.
@@ -2542,7 +2553,26 @@ The detailed specifications are in the task markdown file.
         }
         # The build's own model, for a check that runs the feature against it
         # (14 November 2026). Only this command gets them; no key is passed.
-        env_extra.update(factory_model_settings(self.model))
+        model_settings = factory_model_settings(self.model)
+        # 12 December 2026: the check reaches that model through the factory's
+        # own pass-through on this machine's loopback, which sends every call
+        # on unchanged and keeps the server's status and message for each
+        # error reply, so the repair and the owner read the server's words
+        # whatever the product printed (FEAT-0DC9). If it cannot start, the
+        # check is pointed straight at the model, as before.
+        relay = None
+        if model_settings:
+            relay = start_model_call_relay(
+                model_settings[FEATURE_CHECK_MODEL_URL_SETTING],
+                timeout=float(declaration.timeout),
+            )
+        if relay is not None:
+            model_settings = {
+                **model_settings,
+                FEATURE_CHECK_MODEL_URL_SETTING: relay.url,
+                **loopback_proxy_bypass(dict(os.environ)),
+            }
+        env_extra.update(model_settings)
         logger.info(
             "Running the whole-feature check (attempt %d): %s (cwd=%s, "
             "timeout=%ds)",
@@ -2551,19 +2581,22 @@ The detailed specifications are in the task markdown file.
             worktree.path,
             declaration.timeout,
         )
-        run = run_feature_check_command(
-            declaration.command,
-            cwd=Path(worktree.path),
-            timeout=declaration.timeout,
-            env_extra=env_extra,
-            evidence=request_from_repo(
-                "whole-feature check", self.repo_root,
-                feature=str(feature.id), attempt=attempt_number,
-            ),
-            # The project's `launch:` settings and scratch folders, read from
-            # the main checkout like the check command itself.
-            launch_root=self.repo_root,
-        )
+        try:
+            run = run_feature_check_command(
+                declaration.command,
+                cwd=Path(worktree.path),
+                timeout=declaration.timeout,
+                env_extra=env_extra,
+                evidence=request_from_repo(
+                    "whole-feature check", self.repo_root,
+                    feature=str(feature.id), attempt=attempt_number,
+                ),
+                # The project's `launch:` settings and scratch folders, read
+                # from the main checkout like the check command itself.
+                launch_root=self.repo_root,
+            )
+        finally:
+            model_calls = relay.stop() if relay is not None else {}
         exit_code = run["exit_code"]
         timed_out = bool(run["timed_out"])
         # Everything the project's one line said, read defensively. Central
@@ -2637,6 +2670,7 @@ The detailed specifications are in the task markdown file.
             stdout_lines=stdout_lines,
             stderr_bytes=stderr_bytes,
             stderr_lines=stderr_lines,
+            model_calls=model_calls,
         )
 
     def _record_failed_feature_check_attempt(
@@ -2675,7 +2709,8 @@ The detailed specifications are in the task markdown file.
                 "failure_kind=%s exit_code=%s timed_out=%s "
                 "duration_seconds=%.1f repair_follows=%s "
                 "stdout_bytes=%d stdout_lines=%d "
-                "stderr_bytes=%d stderr_lines=%d",
+                "stderr_bytes=%d stderr_lines=%d "
+                "model_calls=%d model_calls_failed=%d",
                 attempt.attempt,
                 FEATURE_CHECK_LABEL,
                 failure_kind,
@@ -2687,6 +2722,8 @@ The detailed specifications are in the task markdown file.
                 attempt.stdout_lines,
                 attempt.stderr_bytes,
                 attempt.stderr_lines,
+                int((attempt.model_calls or {}).get("calls") or 0),
+                int((attempt.model_calls or {}).get("failed") or 0),
             )
         except Exception:  # noqa: BLE001 — a log line never fails a build
             pass
@@ -2810,6 +2847,15 @@ The detailed specifications are in the task markdown file.
             f"the whole-feature check failed ({last_attempt.failure_reason}) "
             f"after {len(attempts)} attempt(s): {FEATURE_CHECK_LABEL}"
         )
+        # 12 December 2026: the server's own reason, when the check's calls to
+        # the factory's model were refused, so the owner does not read only
+        # the product's wording of it.
+        refusal = model_refusal_sentence(last_attempt.model_calls)
+        if refusal:
+            summary = f"{summary}; {refusal}"
+            self._feature_check_model_refusal = (
+                f"the whole-feature check failed: {refusal}"
+            )
         last = wave_results[-1] if wave_results else None
         if last is not None:
             last.smoke_gate_result = SmokeGateResult(
@@ -4963,6 +5009,27 @@ The detailed specifications are in the task markdown file.
                 )
             ),
         )
+
+        # 12 December 2026: when the whole-feature check failed the feature
+        # and the factory's model refused its calls, the server's reason goes
+        # to Forge on the same one stdout line, so the failure the owner reads
+        # says it. Forge adds the sentence after its own reason.
+        if (
+            not success
+            and not approved_head
+            and feature_check_error is not None
+            and self._feature_check_model_refusal
+        ):
+            try:
+                print(
+                    stopped_because_line(feature.id, self._feature_check_model_refusal),
+                    flush=True,
+                )
+            except Exception as exc:  # noqa: BLE001 — a line never fails a build
+                logger.warning(
+                    "The model refusal's stdout line could not be written: %s",
+                    type(exc).__name__,
+                )
 
         # Step 1 (24 October 2026): the approved part of a feature that did
         # not finish goes to Forge on stdout, which survives a failed record

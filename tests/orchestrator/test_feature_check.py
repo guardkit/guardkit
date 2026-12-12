@@ -445,7 +445,12 @@ def test_the_check_is_told_the_build_s_own_model(
     )
 
     stdout_tail = _receipt(worktree)["attempts"][0]["stdout_tail"]
-    assert f"model_url={DOOR} model_name=flash-next-t06" in stdout_tail
+    # Since 12 December 2026 the address is the factory's own pass-through to
+    # DOOR on this machine's loopback, with DOOR's path (model_call_relay;
+    # test_model_call_relay.py proves every call reaches DOOR unchanged).
+    assert re.search(
+        r"model_url=http://127\.0\.0\.1:\d+/v1 model_name=flash-next-t06", stdout_tail
+    )
     assert "key=none" in stdout_tail
 
 
@@ -540,7 +545,10 @@ def test_the_check_is_told_the_check_model_when_one_is_set(
     )
 
     stdout_tail = _receipt(worktree)["attempts"][0]["stdout_tail"]
-    assert f"model_url={DOOR} model_name=product-check" in stdout_tail
+    # The address is the pass-through to DOOR (12 December 2026), as above.
+    assert re.search(
+        r"model_url=http://127\.0\.0\.1:\d+/v1 model_name=product-check", stdout_tail
+    )
 
 
 def test_a_failing_check_re_enters_the_last_wave_once_then_fails_the_feature(
