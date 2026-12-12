@@ -959,7 +959,11 @@ def test_the_prompt_asks_for_a_first_visit_and_a_real_click_where_the_request_na
 
     assert prompt.count(end_review.FIRST_VISIT) == 1
     assert end_review.FIRST_VISIT.startswith("Where the request names a screen and a control a person uses on it")
-    assert "a fresh start with no earlier runs or calls" in end_review.FIRST_VISIT
+    # The state a new user is in when the control is first offered: what the screen needs first (a profile,
+    # say) is set up, but the feature itself has never run. FEAT-75D2's round 2 opened the screen with
+    # nothing set up, where the button is not shown at all.
+    assert "a fresh start where the feature has never run" in end_review.FIRST_VISIT
+    assert "set up with only what must exist before the control is shown" in end_review.FIRST_VISIT
     assert "the same tool and set-up the project's own screen tests use" in end_review.FIRST_VISIT
     assert "fails if anything covers or disables it, never a dispatched event or a direct call" in end_review.FIRST_VISIT
     # One sentence, naming no tool or framework.

@@ -97,9 +97,10 @@ FAULTS_FROM_FINDINGS = "findings file"
 #: tests use, and a request that names no screen asks for nothing more.
 FIRST_VISIT = (
     "Where the request names a screen and a control a person uses on it, open that screen as a new user first "
-    "meets it (a fresh start with no earlier runs or calls, holding only what the request says must exist first), "
-    "with the same tool and set-up the project's own screen tests use, and use the control as a person would: a "
-    "real click or key press that fails if anything covers or disables it, never a dispatched event or a direct call."
+    "meets that control (a fresh start where the feature has never run, set up with only what must exist before "
+    "the control is shown), with the same tool and set-up the project's own screen tests use, and use the control "
+    "as a person would: a real click or key press that fails if anything covers or disables it, never a dispatched "
+    "event or a direct call."
 )
 
 #: Where the request is, when Forge planned the feature.
