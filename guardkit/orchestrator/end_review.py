@@ -372,6 +372,115 @@ def not_done_from_records(repo_root: Path, feature_id: str,
 
 
 # ---------------------------------------------------------------------------
+# What the builders reported
+# ---------------------------------------------------------------------------
+
+#: 12 December 2026 (ai-transition docs/designs/builder-concerns-kept-2026-12-12.md): the concerns every builder of
+#: the feature wrote in its report, shown to the review after the change. TypeScript watch (FEAT-75D2) merged with
+#: its ask button covered: the builder of its browser test met the covered button, pressed it with a dispatched
+#: event, and reported the cover as a concern that no reviewer was shown. One sentence only: extra sentences in
+#: this prompt brought false faults as well as true ones (end-review-misses-2026-11-27.md).
+BUILDER_CONCERNS_LEAD = (
+    "The builders wrote these concerns about things they saw and did not fix: they are leads to check for yourself "
+    "in the code as it is now, not findings to repeat and not reasons to pass over a fault."
+)
+#: Each concern is cut to this many characters.
+CONCERN_CHARS = 600
+#: Kept free for the closing line that counts what was left out.
+_CLOSING_CHARS = 60
+#: The whole section, headings and lead included, is at most this many characters; the room for concerns is shared
+#: equally between the tasks that have any (30 tasks: about 150 each), so a late task is never crowded out by an
+#: early one.
+BUILDER_CONCERNS_CHARS = 6_000
+_REPORT_NAME = re.compile(r"^player_turn_(\d+)\.json$")
+_ROUND_NAME = re.compile(r"^round-(\d+)$")
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: max(limit - 1, 0)].rstrip() + "…"
+
+
+def _concern_text(item: Any) -> str:
+    if isinstance(item, str):
+        return " ".join(item.split())
+    return json.dumps(item, ensure_ascii=False)
+
+
+def _task_concerns(task_dir: Path) -> List[str]:
+    """One task's concerns from all its kept reports, oldest round first, each once."""
+    folders = sorted(
+        (p for p in task_dir.iterdir() if p.is_dir() and _ROUND_NAME.match(p.name)),
+        key=lambda p: int(_ROUND_NAME.match(p.name).group(1)),
+    ) + [task_dir]
+    seen: List[str] = []
+    for folder in folders:
+        reports = sorted(
+            (p for p in folder.iterdir() if p.is_file() and _REPORT_NAME.match(p.name)),
+            key=lambda p: int(_REPORT_NAME.match(p.name).group(1)),
+        )
+        for report in reports:
+            try:
+                concerns = json.loads(report.read_text(encoding="utf-8")).get("concerns")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(concerns, str):
+                concerns = [concerns]
+            for item in concerns if isinstance(concerns, list) else []:
+                text = _concern_text(item) if item not in (None, "", [], {}) else ""
+                if text and text not in seen:
+                    seen.append(text)
+    return seen
+
+
+def builder_concerns_section(feature: Any, worktree: Path) -> str:
+    """The section of the review's prompt with every builder's concerns, or "" when there are none.
+
+    Read from each task's reports in the feature's worktree (``.guardkit/autobuild/<task>/``, an
+    earlier round's in ``round-<N>/``), so a repair builder's concerns count as well. Bounded by
+    ``CONCERN_CHARS`` and ``BUILDER_CONCERNS_CHARS``; what does not fit is counted in a closing line.
+    Never raises: a section that cannot be made is left out.
+    """
+    try:
+        found = []
+        for task in getattr(feature, "tasks", None) or []:
+            task_dir = worktree / ".guardkit" / "autobuild" / str(task.id)
+            concerns = _task_concerns(task_dir) if task_dir.is_dir() else []
+            if concerns:
+                found.append((task, concerns))
+        if not found:
+            return ""
+        # The whole section, headings and lead included, stays within BUILDER_CONCERNS_CHARS: the
+        # room left after them is shared equally, and a task that would not fit (only with very many
+        # tasks) is counted in the closing line instead.
+        head = ["", "## What the builders reported", "", BUILDER_CONCERNS_LEAD]
+        titles = [f"{task.id} ({getattr(task, 'name', '')}):" for task, _ in found]
+        fixed = len("\n".join(head)) + sum(len(title) + 2 for title in titles) + _CLOSING_CHARS
+        share = max(BUILDER_CONCERNS_CHARS - fixed, 0) // len(found)
+        lines = list(head)
+        left_out = 0
+        for number, ((task, concerns), title) in enumerate(zip(found, titles)):
+            block = ["", title]
+            room = share
+            for index, text in enumerate(concerns):
+                if index and room < 80:  # each task shows its first concern, cut to its share
+                    left_out += len(concerns) - index
+                    break
+                shown = _cut(text, max(min(CONCERN_CHARS, room - 3), 40))
+                block.append(f"- {shown}")
+                room -= len(shown) + 3
+            if len("\n".join(lines + block)) + _CLOSING_CHARS > BUILDER_CONCERNS_CHARS:
+                left_out += sum(len(rest) for _, rest in found[number:])
+                break
+            lines.extend(block)
+        if left_out:
+            lines.extend(["", f"({left_out} more concern(s) left out for length.)"])
+        return "\n".join(lines)
+    except Exception as exc:  # noqa: BLE001 - the review runs without the section
+        logger.warning("The builders' concerns could not be read for the end review: %s", exc)
+        return ""
+
+
+# ---------------------------------------------------------------------------
 # The request
 # ---------------------------------------------------------------------------
 
@@ -1018,7 +1127,7 @@ def _review_once(orchestrator: Any, feature: Any, worktree: Any, base: Optional[
         code = _copy_of(Path(worktree.path), copy)
         change = build_review.write_change(feature.id, round_number, code, base)
         section = build_review._change_section(change, "feature")
-        prompt = build_prompt(feature, request, section, round_number)
+        prompt = build_prompt(feature, request, section + builder_concerns_section(feature, Path(worktree.path)), round_number)
         invoker = AgentInvoker(
             worktree_path=code,
             sdk_timeout_seconds=orchestrator.sdk_timeout or DEFAULT_SDK_TIMEOUT,
