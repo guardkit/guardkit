@@ -29,9 +29,10 @@ import math
 import os
 import re
 import threading
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Optional, Sequence
+from typing import Any, AsyncIterator, Literal, Optional, Sequence
 from uuid import uuid4
 
 from guardkit.knowledge.memory_project import (
@@ -400,14 +401,14 @@ async def _write_to_the_door(
     """
     where = url or (os.getenv(DOOR_URL_ENV, "").strip() or DEFAULT_DOOR_URL)
     handed_over = False
+    statuses: list[int] = []
     try:
         # Imported lazily, exactly as the seats do it, so this module still
         # loads where `mcp` is absent.
         from mcp import ClientSession
-        from mcp.client.streamable_http import streamable_http_client
 
         async def _send() -> bool:
-            async with streamable_http_client(where) as streams:
+            async with _door_streams(where, statuses) as streams:
                 read, write = streams[0], streams[1]
                 async with ClientSession(read, write) as session:
                     await session.initialize()
@@ -469,7 +470,7 @@ async def _write_to_the_door(
             "memory: could not write through the door at %s (%s); this "
             "build teaches future builds nothing",
             where,
-            _what_actually_failed(exc),
+            _with_status(_what_actually_failed(exc), statuses),
         )
         return False
 
@@ -501,6 +502,36 @@ def _what_actually_failed(exc: BaseException) -> str:
 
     walk(exc)
     return "; ".join(leaves) if leaves else f"{type(exc).__name__}: {str(exc)[:160]}"
+
+
+def _with_status(reason: str, statuses: list[int]) -> str:
+    """``reason`` with the door's last HTTP error status in front, when the reason lacks one."""
+    if statuses and "HTTP " not in reason:
+        return f"HTTP {statuses[-1]} — {reason}"
+    return reason
+
+
+@asynccontextmanager
+async def _door_streams(url: str, statuses: list[int]) -> AsyncIterator[Any]:
+    """The MCP transport to the door, noting in ``statuses`` every HTTP error status the door answers with.
+
+    Until mcp 2.0 the transport raised the HTTP error itself, so the status reached ``_what_actually_failed``.
+    From mcp 2.0 (brought by deepagents-code 0.2.x; the Deep Agents upgrade of 12 December 2026) an error answer
+    reaches the caller only as "Server returned an error response", without its status, and the status is what a
+    person acts on (the proxy's 403 of 13 September 2026). The client is mcp's own default one
+    (``create_mcp_http_client``, the same in mcp 1.x and 2.x), given a response hook.
+    """
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.shared._httpx_utils import create_mcp_http_client
+
+    async def _note(response: Any) -> None:
+        if response.status_code >= 400:
+            statuses.append(response.status_code)
+
+    async with create_mcp_http_client() as http_client:
+        http_client.event_hooks = {"request": [], "response": [_note]}
+        async with streamable_http_client(url, http_client=http_client) as streams:
+            yield streams
 
 
 async def _write_episode_through_the_door(
@@ -588,12 +619,12 @@ async def _with_door_session(url: str, action: Any, *, doing: str) -> Any:
     naming the door and the innermost reason.
     """
     where = _door_label(url)
+    statuses: list[int] = []
     try:
         from mcp import ClientSession
-        from mcp.client.streamable_http import streamable_http_client
 
         async def _run() -> Any:
-            async with streamable_http_client(url) as streams:
+            async with _door_streams(url, statuses) as streams:
                 read, write = streams[0], streams[1]
                 async with ClientSession(read, write) as session:
                     await session.initialize()
@@ -610,7 +641,7 @@ async def _with_door_session(url: str, action: Any, *, doing: str) -> Any:
     except Exception as exc:  # noqa: BLE001 — named and re-raised as one kind
         raise MemoryDoorError(
             f"the memory door at {where} could not be reached for {doing} "
-            f"({_what_actually_failed(exc)})"
+            f"({_with_status(_what_actually_failed(exc), statuses)})"
         ) from exc
 
 

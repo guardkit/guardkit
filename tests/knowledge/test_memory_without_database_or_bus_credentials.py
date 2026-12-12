@@ -982,6 +982,25 @@ def test_a_prose_record_with_the_door_down_says_it_was_not_written(
     assert store_never_opened == []
 
 
+def test_a_write_the_door_answers_with_an_http_error_names_the_status(
+    memory_env, refused_connections, store_never_opened, caplog
+):
+    """The write path names the door's HTTP status too (from mcp 2.0 the transport no longer carries it)."""
+    with StandInHttp(503, {"error": "the door is down for maintenance"}) as broken:
+        door_url = f"http://127.0.0.1:{broken.port}/mcp"
+        with caplog.at_level(logging.WARNING, logger=CLIENT_LOGGER):
+            written = asyncio.run(fmc.write_through_the_door({"kind": "test"}, url=door_url))
+
+    assert written is False
+    assert broken.requests, "the write must have gone to the door"
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "could not write through the door" in m and "503" in m for m in messages
+    ), messages
+    assert refused_connections == []
+    assert store_never_opened == []
+
+
 
 # ---------------------------------------------------------------------------
 # A slow prose write is "sent, not confirmed", not "not written"
