@@ -583,6 +583,8 @@ def end_review_never_asks_a_model(monkeypatch):
         raise RuntimeError("no test runs a real end review")
 
     monkeypatch.setattr(end_review, "_review_once", _no_review)
+    # 12 December 2026: nor its model-call pass, which runs only after a review answered.
+    monkeypatch.setattr(end_review, "_model_call_pass", _no_review)
     monkeypatch.delenv(end_review.PER_TASK_REVIEW_ENV, raising=False)
 
 

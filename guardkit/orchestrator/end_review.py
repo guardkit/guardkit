@@ -29,6 +29,14 @@ This is the code that was measured in the head-to-head (its arm 2), with its swi
   read (5 December 2026). A round that ended with no answer, but whose findings
   file (``.review-scratch/findings.txt`` in its copy) holds fault lines, takes those as its faults;
   the round then says ``faults_from: findings file`` and why it stopped (24 November 2026).
+- **The model-call pass** (12 December 2026, ai-transition docs/designs/end-review-model-call-
+  pass-2026-12-12.md). After each round's review has answered, when the build's model is a local
+  seat, a short session in its own copy of the same commit is given the request, the change and
+  the whole-feature check's ``FACTORY_MODEL_URL`` and ``FACTORY_MODEL_NAME`` in its shell, makes
+  each new or changed model call once to the real model, and reports refused calls only. Its
+  faults join the round's; its answer is ``review-N-model-call-answer.txt`` and the round's
+  ``model_call`` says what it was given (names only) and found. The review itself, its prompt
+  and its shell are unchanged.
 """
 
 from __future__ import annotations
@@ -72,6 +80,15 @@ FAULTS_FROM_FINDINGS = "findings file"
 
 #: Where the request is, when Forge planned the feature.
 REQUEST_FOLDER = "feature_spec_inputs"
+
+#: 12 December 2026 (ai-transition docs/designs/end-review-model-call-pass-2026-12-12.md): the
+#: model-call pass after each round's review may use its tools this long (the longest model-call
+#: part of the twelve measured reviews, 13.3 minutes, plus the longest install, 3.0, plus reading
+#: time not measured, with room); its answer gets the review's grace on top. A pass that is done
+#: early answers early.
+MODEL_CALL_SECONDS = 1500
+#: The pass's answer when the change adds or changes no call to a model.
+NO_MODEL_CALL = "NO MODEL CALL"
 
 _FAULT_LINE = re.compile(r"^\W*FAULT\s+(\S+?):(\d+)\s*::\s*(.+?)\s*::\s*(.+?)\s*$", re.IGNORECASE)
 
@@ -638,6 +655,63 @@ finding: do not write it. Do not write any other lines after the list.
 """
 
 
+def build_model_call_prompt(request: str, change_section: str) -> str:
+    """The model-call pass's prompt (12 December 2026): the request, the change, and one job.
+
+    ai-transition docs/designs/end-review-model-call-pass-2026-12-12.md. FEAT-1E7B merged with a
+    model call the model server refuses ("System message must be at the beginning"); a review that
+    may only use a stub model cannot see that. The pass is told, in the words that found it in 3
+    of 3 replay runs, to make each new or changed model call once to the real model, and to
+    report nothing else. Its shell has ``FACTORY_MODEL_URL`` and ``FACTORY_MODEL_NAME``. The main
+    review's prompt (:func:`build_prompt`) is not changed by any of this.
+    """
+    minutes = MODEL_CALL_SECONDS // 60
+    return f"""You check one thing in a finished software feature that another agent built: whether each \
+call to a model that this change adds or changes is accepted by the real model server. You have a shell and \
+full file access in a throwaway copy of the finished code at the current folder; nothing you change here is \
+kept. A separate review checks everything else, so report nothing else.
+
+## The whole request
+
+{request.strip()}
+
+{change_section}
+
+## What to do
+
+First read the change above. If it adds or changes no call to a model, answer the single line \
+`{NO_MODEL_CALL}` and stop.
+
+Where this change adds or changes a call to the model, make that call once, through the product's own code, \
+to `$FACTORY_MODEL_URL` as model `$FACTORY_MODEL_NAME` (both are set in your shell) with the smallest real \
+input, and if the server refuses it or answers with an error, report a fault quoting the server's own words \
+(from the error the call raises, where the product's own message hides them); do not judge what the model \
+answers, and make no other call to it. Never call a hosted endpoint or any address outside this machine other \
+than `$FACTORY_MODEL_URL`, except to install the project's declared dependencies: `.guardkit/config.yaml` \
+declares the project's own commands (`toolchain.test`, `toolchain.parts`, and any `install`).
+
+Write your scratch scripts in the folder `{SCRATCH_FOLDER}/` at the top of this copy; git here ignores it. \
+Your shell stops anything a command leaves running as soon as that command returns, so start whatever the \
+call needs and the call itself in the same command.
+
+You have {minutes} minutes of tool use. In the last ten, each tool result ends with the minutes left; after \
+that you write your answer and can run nothing more. As soon as you see a call refused, append its fault \
+line, in the form below, to the file `{SCRATCH_FOLDER}/{FINDINGS_FILE}`; if you are stopped before you \
+answer, the lines in that file are taken as your answer.
+
+## What to report
+
+Only a call to the model that the server refused or answered with an error, as you saw it happen. Your final \
+answer is plain text: the single line `{NO_MODEL_CALL}` when the change adds or changes none, the single line \
+`NO FAULTS` when every such call was accepted, or one line per refused call in exactly this form, with the \
+path relative to the checkout and the line where the call is made:
+
+FAULT path/to/file.ext:LINE :: what goes wrong, with the server's own words :: how to trigger it
+
+Do not write any other lines after the list.
+"""
+
+
 # ---------------------------------------------------------------------------
 # One review, and the rounds
 # ---------------------------------------------------------------------------
@@ -739,7 +813,108 @@ def _review_once(orchestrator: Any, feature: Any, worktree: Any, base: Optional[
         shutil.rmtree(copy, ignore_errors=True)
 
 
-def _keep_model_record(copy: Path, orchestrator: Any, feature: Any, round_number: int) -> None:
+def _model_settings(orchestrator: Any) -> Dict[str, str]:
+    """The whole-feature check's ``FACTORY_MODEL_URL`` and ``FACTORY_MODEL_NAME``, or ``{}``.
+
+    12 December 2026: the same two settings, worked out the same way
+    (``feature_check.factory_model_settings`` with the build's model), for the model-call
+    pass's shell alone. No key. ``{}`` when the build's model address is not a local seat or is
+    not set; then no pass runs.
+    """
+    from guardkit.orchestrator.feature_check import factory_model_settings
+
+    return factory_model_settings(getattr(orchestrator, "model", None))
+
+
+def _model_call_pass(orchestrator: Any, feature: Any, worktree: Any, base: Optional[str], request: str,
+                     round_number: int, settings: Dict[str, str],
+                     seconds: int = MODEL_CALL_SECONDS) -> Dict[str, Any]:
+    """The model-call pass, in its own throwaway copy of the worktree's last commit.
+
+    12 December 2026 (ai-transition docs/designs/end-review-model-call-pass-2026-12-12.md). Run
+    after a round's review has answered, on the same commit. It is given the request and the
+    change only, and ``settings`` in its shell; it reports refused or failed model calls only, in
+    the review's fault form. Returns ``answer``, ``seconds`` and ``prompt_chars`` as
+    :func:`_review_once` does (and ``faults_from`` when its findings file stood in for an answer).
+    Its own copy, so its model record cannot overwrite the review's.
+    """
+    from guardkit.orchestrator import build_review
+    from guardkit.orchestrator.agent_invoker import AgentInvoker
+    from guardkit.orchestrator.feature_orchestrator import DEFAULT_SDK_TIMEOUT
+
+    started = time.time()
+    copy = Path(tempfile.mkdtemp(prefix="guardkit-model-call-"))
+    try:
+        code = _copy_of(Path(worktree.path), copy)
+        change = build_review.write_change(feature.id, round_number, code, base)
+        prompt = build_model_call_prompt(request, build_review._change_section(change, "feature"))
+        invoker = AgentInvoker(
+            worktree_path=code,
+            sdk_timeout_seconds=orchestrator.sdk_timeout or DEFAULT_SDK_TIMEOUT,
+            sdk_timeout_is_override=orchestrator.sdk_timeout is not None,
+            timeout_multiplier=orchestrator.timeout_multiplier,
+            model_name=orchestrator.model,
+            coach_model_name=orchestrator.coach_model,
+            emitter=orchestrator._emitter,
+        )
+        try:
+            answer = asyncio.run(asyncio.wait_for(
+                invoker.invoke_end_review(feature.id, round_number, prompt, seconds, ANSWER_GRACE_SECONDS,
+                                          shell_settings=dict(settings)),
+                seconds + ANSWER_GRACE_SECONDS + 120,
+            ))
+        except (Exception, asyncio.CancelledError) as exc:
+            kept = _from_findings(code, f"{type(exc).__name__}: {exc}")
+            if kept is None:
+                raise
+            return {**kept, "seconds": round(time.time() - started, 1), "prompt_chars": len(prompt)}
+        if not (answer or "").strip():
+            kept = _from_findings(code, "the pass gave no answer")
+            if kept is not None:
+                return {**kept, "seconds": round(time.time() - started, 1), "prompt_chars": len(prompt)}
+        return {"answer": answer, "seconds": round(time.time() - started, 1), "prompt_chars": len(prompt)}
+    finally:
+        _keep_model_record(copy, orchestrator, feature, round_number, label="-model-call")
+        shutil.rmtree(copy, ignore_errors=True)
+
+
+def _fault_key(fault: Dict[str, Any]) -> Tuple[str, str, str]:
+    return (str(fault.get("file")), str(fault.get("line")), str(fault.get("what")).lower())
+
+
+def _model_call_round(orchestrator: Any, feature: Any, worktree: Any, base: Optional[str], request: str,
+                      round_number: int, entry: Dict[str, Any], out: Path, settings: Dict[str, str]) -> None:
+    """Run the model-call pass for a reviewed round and add its faults to the round's.
+
+    The pass's answer goes to ``review-<N>-model-call-answer.txt``; ``entry["model_call"]`` keeps
+    the settings it was given (names only), its time, its faults and whether it answered. Its
+    faults join ``entry["faults"]`` (a fault already there is not added twice), so the round's
+    repair, record and card read them as the review's. A pass that fails is recorded and changes
+    nothing else; it never fails the round.
+    """
+    given = sorted(settings)
+    logger.info("End review %s of feature %s: the model-call pass", round_number, feature.id)
+    try:
+        done = _model_call_pass(orchestrator, feature, worktree, base, request, round_number, settings)
+    except Exception as exc:  # noqa: BLE001 - recorded; the round goes on with the review's faults
+        logger.warning("The model-call pass of end review %s failed: %s", round_number, exc)
+        entry["model_call"] = {"settings_given": given, "error": f"{type(exc).__name__}: {exc}"}
+        return
+    answer = str(done.pop("answer") or "")
+    (out / f"review-{round_number}-model-call-answer.txt").write_text(answer, encoding="utf-8")
+    found = parse_faults(answer)
+    entry["model_call"] = {
+        "settings_given": given, **done, "faults": found,
+        "answered": bool(answer.strip()) and done.get("faults_from") != FAULTS_FROM_FINDINGS,
+        "no_model_call": answer.strip().upper().startswith(NO_MODEL_CALL),
+    }
+    faults = list(entry.get("faults") or [])
+    seen = {_fault_key(f) for f in faults}
+    faults += [f for f in found if _fault_key(f) not in seen]
+    entry["faults"] = faults
+
+
+def _keep_model_record(copy: Path, orchestrator: Any, feature: Any, round_number: int, label: str = "") -> None:
     """Move the review's model record out of the throwaway copy before it is deleted.
 
     With ``GUARDKIT_AUTOBUILD_PRESERVE_DEBUG`` on, the review's prompt, model calls, replies and
@@ -748,6 +923,8 @@ def _keep_model_record(copy: Path, orchestrator: Any, feature: Any, round_number
     place in the build's own folder, the layout of the builder's record. A round reviewed again
     after a resume keeps the earlier record and goes to ``turn_<round>-2``, ``-3`` and so on.
     A record never fails a review: anything that cannot be moved is logged and left.
+    ``label`` (12 December 2026) is added to the kept folder's name: the model-call pass's record
+    is kept as ``turn_<round>-model-call``.
     """
     from guardkit.orchestrator.sdk_debug import exclude_record_folders_from_git
 
@@ -760,10 +937,10 @@ def _keep_model_record(copy: Path, orchestrator: Any, feature: Any, round_number
             kept.mkdir(parents=True, exist_ok=True)
             # The kept record is outside the copy, so git in the build's folder is told to skip it too.
             exclude_record_folders_from_git(orchestrator.repo_root)
-            target, number = kept / record.name, 1
+            target, number = kept / f"{record.name}{label}", 1
             while target.exists():
                 number += 1
-                target = kept / f"{record.name}-{number}"
+                target = kept / f"{record.name}{label}-{number}"
             shutil.move(str(record), str(target))
     except Exception as exc:  # noqa: BLE001 - a record never fails a review
         logger.warning("The end review's model record could not be kept: %s", exc)
@@ -902,6 +1079,14 @@ def _run(orchestrator: Any, feature: Any, worktree: Any, wave_results: List[Any]
             entry["answered"] = bool(answer) and reviewed.get("faults_from") != FAULTS_FROM_FINDINGS
             entry["reviewed"] = True
             _save(out, record)
+        # 12 December 2026: the model-call pass, once per reviewed round and before its repair, only
+        # when the build's model is a local seat. Without its two settings nothing here runs.
+        if entry.get("reviewed") and "model_call" not in entry and "repair" not in entry:
+            settings = _model_settings(orchestrator)
+            if settings:
+                _model_call_round(orchestrator, feature, worktree, base, request, round_number, entry, out,
+                                  settings)
+                _save(out, record)
         faults = entry.get("faults") or []
         if not faults:
             break

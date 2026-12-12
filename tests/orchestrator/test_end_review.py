@@ -41,6 +41,7 @@ from guardkit.orchestrator.harness import AssistantMessageEvent, ResultMessageEv
 FEATURE_ID = "FEAT-ER1"
 #: The real one review, kept before the suite's fence replaces it for every test.
 _REAL_REVIEW_ONCE = end_review._review_once
+_REAL_MODEL_CALL_PASS = end_review._model_call_pass
 CORRELATION = "511b7cf1-7110-432b-a28a-eb085d51003f"
 
 
@@ -49,6 +50,9 @@ def _default_switch(monkeypatch: pytest.MonkeyPatch) -> None:
     """The estate's own environment must not decide what these tests prove."""
     monkeypatch.delenv(end_review.PER_TASK_REVIEW_ENV, raising=False)
     monkeypatch.delenv("GUARDKIT_FEATURE_CHECK_MAX_RETRIES", raising=False)
+    # 12 December 2026: the model-call pass runs only when these two give the check's model settings.
+    monkeypatch.delenv("GUARDKIT_FEATURE_CHECK_MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
 
 
 def _git(root: Path, *args: str) -> str:
@@ -1535,3 +1539,278 @@ def test_shell_settings_reach_the_real_shell_of_that_session_only(
     assert {k: given[k] for k in settings} == settings
     assert "OPENAI_API_KEY" not in given and "OPENAI_BASE_URL" not in given
     assert not set(settings) & set(other)
+
+
+# --- the model-call pass after each round's review (12 December 2026) ----------------------------
+# ai-transition docs/designs/end-review-model-call-pass-2026-12-12.md: FEAT-1E7B merged with a model
+# call the local model server refuses ("System message must be at the beginning"). A short pass after
+# each round's review makes each new or changed model call once to the real model and reports refused
+# calls only; its faults join the round's. The review itself, its prompt and its shell are unchanged.
+
+#: The sentence that found the refused call in 3 of 3 replay runs, kept word for word in the pass.
+FOUND_IT = ("Where this change adds or changes a call to the model, make that call once, through the product's "
+            "own code, to `$FACTORY_MODEL_URL` as model `$FACTORY_MODEL_NAME` (both are set in your shell) with the "
+            "smallest real input, and if the server refuses it or answers with an error, report a fault quoting the "
+            "server's own words (from the error the call raises, where the product's own message hides them); do "
+            "not judge what the model answers, and make no other call to it.")
+REFUSED_CALL = ("FAULT src/assess.py:12 :: the model server refuses the assessment call: \"System message must be at the "
+           "beginning\" :: assess one listing through the product's own path")
+SETTINGS = {"FACTORY_MODEL_URL": LOCAL_MODEL_URL, "FACTORY_MODEL_NAME": "product-check"}
+
+
+def _given_the_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", LOCAL_MODEL_URL)
+    monkeypatch.setenv("GUARDKIT_FEATURE_CHECK_MODEL", "product-check")
+
+
+def _passes(monkeypatch: pytest.MonkeyPatch, answers: List[Any]) -> List[Dict[str, Any]]:
+    seen: List[Dict[str, Any]] = []
+
+    def _fake(orchestrator, feature, worktree, base, request, round_number, settings, seconds=0):
+        seen.append({"round": round_number, "request": request, "settings": dict(settings)})
+        answer = answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return {"answer": answer, "seconds": 2.0, "prompt_chars": 20}
+
+    monkeypatch.setattr(end_review, "_model_call_pass", _fake)
+    return seen
+
+
+def _model_orchestrator(repo_root: Path, worktree: Path, builder: Optional[_Builder] = None):
+    orchestrator = _orchestrator(repo_root, worktree, builder)
+    orchestrator.model = "openai:qwen36-workhorse"
+    return orchestrator
+
+
+def test_the_pass_is_told_one_job_in_the_words_that_found_it() -> None:
+    prompt = end_review.build_model_call_prompt("Count users per day.", "## The change\n\n+print('built')")
+
+    assert FOUND_IT in prompt
+    assert "## The whole request\n\nCount users per day." in prompt and "+print('built')" in prompt
+    assert "If it adds or changes no call to a model, answer the single line `NO MODEL CALL` and stop." in prompt
+    assert "report nothing else" in prompt and "Only a call to the model that the server refused" in prompt
+    assert f"You have {end_review.MODEL_CALL_SECONDS // 60} minutes of tool use" in prompt
+    assert f"`{end_review.SCRATCH_FOLDER}/{end_review.FINDINGS_FILE}`" in prompt
+    assert "FAULT path/to/file.ext:LINE :: what goes wrong, with the server's own words :: how to trigger it" in prompt
+    assert prompt.rstrip().endswith("Do not write any other lines after the list.")
+    # The least it needs: not the review's plan, questions or stub rule.
+    assert "## The plan" not in prompt and "Ask three questions" not in prompt
+    # Nothing about a language, a framework or a package manager: the pass decides from the change.
+    import re
+    assert not re.search(r"\b(python|pytest|pip|uv|npm|node|typescript|javascript|go|cargo|maven)\b", prompt, re.I)
+
+
+def test_without_the_model_settings_no_pass_runs_and_the_record_is_as_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worktree = _repo(tmp_path / "wt")
+    _answers(monkeypatch, [FAULT, "NO FAULTS"])
+    passes = _passes(monkeypatch, [])
+    builder = _Builder(worktree)
+
+    end_review.run_end_review(_model_orchestrator(tmp_path / "main", worktree, builder), _feature(),
+                              SimpleNamespace(path=worktree), [])
+
+    assert passes == []
+    record = _record(tmp_path / "main")
+    assert all("model_call" not in r for r in record["rounds"])
+    assert [len(r["faults"]) for r in record["rounds"]] == [1, 0]
+    assert not list(end_review.record_dir(tmp_path / "main", FEATURE_ID).glob("*model-call*"))
+
+
+def test_a_refused_call_the_pass_found_sends_a_round_the_review_passed_to_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _given_the_settings(monkeypatch)
+    worktree = _repo(tmp_path / "wt")
+    reviews = _answers(monkeypatch, ["NO FAULTS", "NO FAULTS"])
+    passes = _passes(monkeypatch, [REFUSED_CALL, "NO MODEL CALL"])
+    builder = _Builder(worktree)
+
+    end_review.run_end_review(_model_orchestrator(tmp_path / "main", worktree, builder), _feature(),
+                              SimpleNamespace(path=worktree), [])
+
+    assert [r["round"] for r in reviews] == [1, 2] and [p["round"] for p in passes] == [1, 2]
+    assert all(p["settings"] == SETTINGS for p in passes)
+    assert len(builder.calls) == 1
+    assert "System message must be at the beginning" in builder.calls[0]["feedback"]
+    record = _record(tmp_path / "main")
+    first, second = record["rounds"]
+    assert first["faults"] == end_review.parse_faults(REFUSED_CALL) and first["repair"]["succeeded"] is True
+    assert first["model_call"] == {"settings_given": ["FACTORY_MODEL_NAME", "FACTORY_MODEL_URL"], "seconds": 2.0,
+                                   "prompt_chars": 20, "faults": end_review.parse_faults(REFUSED_CALL),
+                                   "answered": True, "no_model_call": False}
+    assert second["faults"] == [] and second["model_call"]["no_model_call"] is True
+    out = end_review.record_dir(tmp_path / "main", FEATURE_ID)
+    assert (out / "review-1-answer.txt").read_text() == "NO FAULTS"
+    assert (out / "review-1-model-call-answer.txt").read_text() == REFUSED_CALL
+    assert record["status"] == "finished"
+
+
+def test_the_pass_s_faults_join_the_review_s_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _given_the_settings(monkeypatch)
+    worktree = _repo(tmp_path / "wt")
+    _answers(monkeypatch, [FAULT, "NO FAULTS"])
+    _passes(monkeypatch, [f"{FAULT}\n{REFUSED_CALL}", "NO FAULTS"])
+    builder = _Builder(worktree)
+
+    end_review.run_end_review(_model_orchestrator(tmp_path / "main", worktree, builder), _feature(),
+                              SimpleNamespace(path=worktree), [])
+
+    first = _record(tmp_path / "main")["rounds"][0]
+    assert first["faults"] == end_review.parse_faults(f"{FAULT}\n{REFUSED_CALL}")
+    feedback = builder.calls[0]["feedback"]
+    assert feedback.count("the count is off by one") == 1 and "System message must be" in feedback
+
+
+def test_a_pass_that_fails_is_recorded_and_the_round_goes_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _given_the_settings(monkeypatch)
+    worktree = _repo(tmp_path / "wt")
+    _answers(monkeypatch, [FAULT, "NO FAULTS"])
+    _passes(monkeypatch, [RuntimeError("the pass's model session failed"), "NO MODEL CALL"])
+    builder = _Builder(worktree)
+
+    end_review.run_end_review(_model_orchestrator(tmp_path / "main", worktree, builder), _feature(),
+                              SimpleNamespace(path=worktree), [])
+
+    record = _record(tmp_path / "main")
+    first = record["rounds"][0]
+    assert first["model_call"] == {"settings_given": ["FACTORY_MODEL_NAME", "FACTORY_MODEL_URL"],
+                                   "error": "RuntimeError: the pass's model session failed"}
+    assert first["faults"] == end_review.parse_faults(FAULT) and len(builder.calls) == 1
+    assert record["status"] == "finished" and "not_reviewed" not in record
+
+
+def test_a_review_that_fails_has_no_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _given_the_settings(monkeypatch)
+    worktree = _repo(tmp_path / "wt")
+    _answers(monkeypatch, [RuntimeError("Error code: 400")])
+    passes = _passes(monkeypatch, [])
+
+    end_review.run_end_review(_model_orchestrator(tmp_path / "main", worktree), _feature(),
+                              SimpleNamespace(path=worktree), [])
+
+    assert passes == [] and "model_call" not in _record(tmp_path / "main")["rounds"][0]
+
+
+def test_a_resumed_round_runs_its_pass_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The build stopped after round 1's review was saved and before its pass: on resume the pass
+    runs (not the review again); once the pass is recorded it does not run again."""
+    _given_the_settings(monkeypatch)
+    worktree = _repo(tmp_path / "wt")
+    main = tmp_path / "main"
+
+    class _Interrupted(BaseException):
+        """What a killed process looks like to the code after it: nothing more runs."""
+
+    builder = _Builder(worktree)
+    _answers(monkeypatch, ["NO FAULTS"])
+    _passes(monkeypatch, [_Interrupted()])
+    orchestrator = _model_orchestrator(main, worktree, builder)
+    with pytest.raises(_Interrupted):
+        end_review.run_end_review(orchestrator, _feature(), SimpleNamespace(path=worktree), [])
+    assert _record(main)["rounds"][0]["reviewed"] and "model_call" not in _record(main)["rounds"][0]
+
+    reviews = _answers(monkeypatch, ["NO FAULTS"])
+    passes = _passes(monkeypatch, [REFUSED_CALL, "NO MODEL CALL"])
+    orchestrator.resume = True
+    end_review.run_end_review(orchestrator, _feature(), SimpleNamespace(path=worktree), [])
+    assert [r["round"] for r in reviews] == [2] and [p["round"] for p in passes] == [1, 2]
+    assert len(builder.calls) == 1 and "System message must be" in builder.calls[0]["feedback"]
+
+
+def _sessions(monkeypatch: pytest.MonkeyPatch, pass_answers: List[str]) -> List[Dict[str, Any]]:
+    """Both real sessions' calls, with the model replaced: the review answers NO FAULTS, each pass
+    the next of ``pass_answers``."""
+    calls: List[Dict[str, Any]] = []
+
+    async def _session(self, feature_id, round_number, prompt, seconds, grace_seconds, **kwargs):
+        code = Path(self.worktree_path)
+        calls.append({"prompt": prompt.replace(str(code.parent), "<copy>"), "kwargs": kwargs, "code": code,
+                      "seconds": seconds, "grace": grace_seconds})
+        return pass_answers.pop(0) if prompt.startswith("You check one thing") else "NO FAULTS"
+
+    monkeypatch.setattr(AgentInvoker, "invoke_end_review", _session)
+    monkeypatch.setattr(end_review, "_review_once", _REAL_REVIEW_ONCE)
+    monkeypatch.setattr(end_review, "_model_call_pass", _REAL_MODEL_CALL_PASS)
+    return calls
+
+
+def _one_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, pass_answers: List[str]) -> tuple:
+    worktree = _repo(tmp_path / name / "wt")
+    _feature_base(worktree, _git(worktree, "rev-parse", "HEAD"))
+    _write(worktree, "src/app.py", "print('built')\n")
+    _commit(worktree, "a task's checkpoint")
+    calls = _sessions(monkeypatch, pass_answers)
+    builder = _Builder(worktree)
+    orchestrator = _model_orchestrator(tmp_path / name / "main", worktree, builder)
+    orchestrator.__dict__.update(sdk_timeout=None, timeout_multiplier=1.0, coach_model=None, _emitter=None)
+    end_review.run_end_review(orchestrator, _feature(), SimpleNamespace(path=worktree), [])
+    return calls, builder, _record(tmp_path / name / "main")
+
+
+def test_with_the_model_settings_the_review_s_prompt_and_call_are_byte_for_byte_as_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real review and the real pass, the model replaced. With the settings the review's
+    prompt and its call are exactly those of a build without them (the copy's folder name
+    aside), the prompt is the released build_prompt's, and only the pass's call carries the
+    settings, from its own copy."""
+    without, _, plain = _one_round(tmp_path, monkeypatch, "without", [])
+    _given_the_settings(monkeypatch)
+    with_settings, builder, record = _one_round(tmp_path, monkeypatch, "with", [REFUSED_CALL, "NO MODEL CALL"])
+
+    assert len(without) == 1 and len(with_settings) == 4, "review; then review and pass in each of two rounds"
+    review, model_pass, again, _ = with_settings
+    assert review["prompt"] == without[0]["prompt"]
+    assert review["kwargs"] == without[0]["kwargs"] == {}
+    assert (review["seconds"], review["grace"]) == (without[0]["seconds"], without[0]["grace"])
+    request = plain["request_text"]
+    section = review["prompt"].split("\n\n## The change\n\n", 1)[1].split("\n\n## What to do\n\n", 1)[0]
+    assert review["prompt"] == end_review.build_prompt(_feature(), request, f"## The change\n\n{section}", 1)
+
+    assert model_pass["kwargs"] == {"shell_settings": SETTINGS}
+    assert (model_pass["seconds"], model_pass["grace"]) == (end_review.MODEL_CALL_SECONDS,
+                                                            end_review.ANSWER_GRACE_SECONDS)
+    assert model_pass["code"] != review["code"] and not model_pass["code"].exists()
+    assert f"## The change\n\n{section}" in model_pass["prompt"]
+    assert again["kwargs"] == {} and len(builder.calls) == 1
+    assert record["rounds"][0]["faults"] == end_review.parse_faults(REFUSED_CALL)
+    assert "model_call" not in plain["rounds"][0]
+
+
+def test_the_pass_keeps_its_findings_when_stopped_and_its_record_beside_the_review_s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from guardkit.orchestrator import sdk_debug
+    from guardkit.orchestrator.exceptions import SDKTimeoutError
+
+    monkeypatch.setenv(sdk_debug.ENV_VAR, "1")
+    worktree = _repo(tmp_path / "wt")
+    base = _git(worktree, "rev-parse", "HEAD")
+    repo_root = tmp_path / "repo"
+    kept = repo_root / ".guardkit" / "autobuild" / FEATURE_ID / "sdk_debug"
+    (kept / "turn_1" / "coach").mkdir(parents=True)
+    (kept / "turn_1" / "coach" / "prompt.txt").write_text("the review's own record")
+
+    async def _session(self, feature_id, round_number, prompt, seconds, grace_seconds, **kwargs):
+        debug_dir = sdk_debug.preserve_prompt(self.worktree_path, feature_id, round_number, "coach", prompt, None)
+        sdk_debug.preserve_event(debug_dir, _Said("called the model"))
+        findings = Path(self.worktree_path) / end_review.SCRATCH_FOLDER / end_review.FINDINGS_FILE
+        findings.write_text(REFUSED_CALL + "\n")
+        raise SDKTimeoutError("Agent invocation exceeded 1500s timeout")
+
+    monkeypatch.setattr(AgentInvoker, "invoke_end_review", _session)
+    orchestrator = SimpleNamespace(sdk_timeout=None, timeout_multiplier=1.0, model=None, coach_model=None,
+                                   _emitter=None, repo_root=repo_root)
+
+    done = _REAL_MODEL_CALL_PASS(orchestrator, _feature(), SimpleNamespace(path=worktree), base,
+                                 "Count users per day.", 1, SETTINGS)
+
+    assert end_review.parse_faults(done["answer"]) == end_review.parse_faults(REFUSED_CALL)
+    assert done["faults_from"] == end_review.FAULTS_FROM_FINDINGS
+    assert (kept / "turn_1" / "coach" / "prompt.txt").read_text() == "the review's own record"
+    record = kept / "turn_1-model-call" / "coach"
+    assert json.loads((record / "messages.jsonl").read_text())["said"] == "called the model"
+    assert (record / "prompt.txt").read_text().startswith("You check one thing")
