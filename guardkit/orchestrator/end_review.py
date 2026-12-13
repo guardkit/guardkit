@@ -324,17 +324,32 @@ def not_done(record: Optional[Dict[str, Any]], worktree: Path, base: Optional[st
     return {"open": still_open, "sent_unreviewed": unreviewed_sent, "sentence": " ".join(said)}
 
 
-def not_done_from_records(repo_root: Path, feature_id: str) -> Optional[Dict[str, Any]]:
-    """The end review record's ``not_done`` for the merge card, or ``None``. Never raises."""
+def not_done_in(folder: Path, feature_id: Optional[str] = None,
+                env: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
+    """The ``not_done`` of the end review record in ``folder``, or ``None``. Never raises.
+
+    With the end review switched off (``GUARDKIT_PER_TASK_REVIEW``) it says nothing, as
+    :func:`unreviewed_from_records` does, so a record an earlier build left is not read as this
+    build's. A ``feature_id`` that is given must match the record's.
+    """
+    if not enabled(env):
+        return None
     try:
-        record = _read_record(record_dir(Path(repo_root), feature_id) / "end_review.json")
-    except ValueError as exc:
+        record = _read_record(Path(folder) / "end_review.json")
+    except (OSError, ValueError) as exc:
         logger.warning("The end review record could not be read for its not-done sentence: %s", exc)
         return None
-    if not record or record.get("feature") not in (None, feature_id):
+    if not isinstance(record, dict) or (feature_id is not None and record.get("feature") not in (None, feature_id)):
         return None
     found = record.get("not_done")
-    return found if isinstance(found, dict) and found.get("sentence") else None
+    return found if isinstance(found, dict) and isinstance(found.get("sentence"), str) \
+        and found["sentence"].strip() else None
+
+
+def not_done_from_records(repo_root: Path, feature_id: str,
+                          env: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
+    """The end review record's ``not_done`` for the merge card, or ``None``. Never raises."""
+    return not_done_in(record_dir(Path(repo_root), feature_id), feature_id, env)
 
 
 # ---------------------------------------------------------------------------

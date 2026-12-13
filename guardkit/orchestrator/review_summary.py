@@ -9,7 +9,6 @@ a self-contained markdown file alongside the autobuild output directory.
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -277,15 +276,14 @@ class ReviewSummaryGenerator:
         build whose end review left such a fault open, or sent one to a final repair nothing
         reviewed, is not described as completed cleanly. Never raises.
         """
-        path = self.output_dir / "end_review" / "end_review.json"
         try:
-            record = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
-        except (OSError, ValueError) as exc:
+            from guardkit.orchestrator.end_review import not_done_in
+
+            found = not_done_in(self.output_dir / "end_review")
+        except Exception as exc:  # noqa: BLE001 - a summary line never fails a build
             logger.warning("The end review record could not be read for the summary: %s", exc)
             return None
-        found = record.get("not_done") if isinstance(record, dict) else None
-        sentence = found.get("sentence") if isinstance(found, dict) else None
-        return sentence if isinstance(sentence, str) and sentence.strip() else None
+        return found["sentence"] if found else None
 
     # ------------------------------------------------------------------
     # Utilities

@@ -327,6 +327,19 @@ def test_the_summary_says_not_done_and_never_completed_cleanly_while_a_fault_is_
     assert "completed cleanly" not in text
 
 
+def test_with_the_end_review_switched_off_an_earlier_builds_sentence_is_not_used(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = end_review.record_dir(tmp_path, FEATURE_ID)
+    out.mkdir(parents=True)
+    (out / "end_review.json").write_text(json.dumps({"feature": FEATURE_ID, "not_done": SAID}))
+    assert end_review.not_done_from_records(tmp_path, FEATURE_ID) == SAID
+    monkeypatch.setenv(end_review.PER_TASK_REVIEW_ENV, "1")
+    assert end_review.not_done_from_records(tmp_path, FEATURE_ID) is None
+    text = ReviewSummaryGenerator(out.parent)._render_key_findings(_result())
+    assert SAID["sentence"] not in text
+    assert "All tasks completed cleanly with no issues." in text
+
+
 def test_without_the_sentence_the_summary_is_as_before(tmp_path: Path) -> None:
     assert "All tasks completed cleanly with no issues." in ReviewSummaryGenerator(tmp_path)._render_key_findings(
         _result())
