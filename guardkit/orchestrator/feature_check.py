@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from guardkit.orchestrator.run_evidence import EvidenceRequest, start_command_evidence
+from guardkit.orchestrator.protected_paths import PROTECTED_FILE_CLAUSE
 from guardkit.orchestrator.process_group import run_in_own_group, CleanupUnavailableError
 from guardkit.orchestrator.project_command_env import (
     minimal_environment_note,
@@ -1186,7 +1187,7 @@ def build_feature_check_feedback(
         "asked for: if the failure is in what this request asked for, fix "
         "that; if it is in behaviour the request did not ask to change, do "
         "not change that code and say so in your report. The check is the "
-        "project's, and you must not edit it.",
+        "project's, and you must not edit it. " + PROTECTED_FILE_CLAUSE,
         "",
         f"Check command:\n{attempt.command}",
         "",

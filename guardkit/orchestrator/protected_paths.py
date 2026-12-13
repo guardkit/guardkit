@@ -109,13 +109,9 @@ def _object(repo: Path, oid: str) -> bytes:
     return out.stdout
 
 
-def load_protected_reference(
-    repo: Path, commit: str, branch: str | None
-) -> ProtectedReference | None:
-    """The protected paths declared at ``commit``, each present there; None if none.
-
-    ``branch`` is the build branch every check holds to the commit.
-    """
+def _protected_at(repo: Path, commit: str) -> tuple[list[str], list[str]] | None:
+    """The protected paths ``commit``'s own ``.guardkit/config.yaml`` declares that exist at
+    ``commit``, and the files under them; ``None`` when it has no such file."""
     from guardkit.orchestrator.harness.selector import _parse_player_project_inputs
 
     config = _committed(repo, commit, ".guardkit/config.yaml").get(".guardkit/config.yaml")
@@ -141,6 +137,42 @@ def load_protected_reference(
             continue
         paths.append(path)
         files.extend(entries)
+    return paths, files
+
+
+#: The one clause the repair routes that do not name files (the root check's and the
+#: whole-feature check's) give the builder about read-only files (13 December 2026: FEAT-52B0's
+#: builder was sent twice to change two files its tools refused, with nothing saying what to do).
+PROTECTED_FILE_CLAUSE = (
+    "If a fix needs a file your tools refuse as protected, do not work round it: "
+    "leave it and say so in your report."
+)
+
+
+def protected_files_at_commit(repo: Path, commit: str) -> tuple[str, ...]:
+    """The files the builder may not change, read from ``commit`` alone: every file that exists
+    at ``commit`` under a protected path that commit's ``.guardkit/config.yaml`` declares.
+
+    The same rule as :func:`load_protected_reference` and the file tools (only files that
+    existed are protected), without a build branch, for the end review's repair text (13
+    December 2026). Empty when nothing is declared; raises :class:`ProtectedPathsError` when
+    git cannot answer.
+    """
+    found = _protected_at(Path(repo), commit)
+    return tuple(sorted(set(found[1]))) if found else ()
+
+
+def load_protected_reference(
+    repo: Path, commit: str, branch: str | None
+) -> ProtectedReference | None:
+    """The protected paths declared at ``commit``, each present there; None if none.
+
+    ``branch`` is the build branch every check holds to the commit.
+    """
+    found = _protected_at(repo, commit)
+    if found is None:
+        return None
+    paths, files = found
     paths = tuple(paths)
     _started_with[str(Path(repo).resolve())] = tuple(sorted(set(files)))
     if paths and not branch:

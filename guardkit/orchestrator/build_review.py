@@ -86,6 +86,7 @@ NOTES_RELATIVE_PATH = Path(".guardkit") / "autobuild-private" / "build_review_no
 #: The changes in the offered commit that no review read, with the card's sentence
 #: (``end_review.unreviewed``, 5 December 2026).
 UNREVIEWED_KEY = "unreviewed"
+NOT_DONE_KEY = "not_done"
 
 #: How many notes the last look found no longer apply, and how many stay.
 RECHECKED_KEY = "rechecked"
@@ -992,6 +993,7 @@ def write_feature_notes(
     root: Path,
     last_look: Optional[Callable[[List[Dict[str, str]]], Any]] = None,
     unreviewed: Optional[Dict[str, Any]] = None,
+    not_done: Optional[Dict[str, Any]] = None,
 ) -> Optional[Path]:
     """Write what each task's final review left, at most ten in all. Never raises.
 
@@ -1009,6 +1011,11 @@ def write_feature_notes(
     read, and the card's sentence about them) is written as it is under ``unreviewed``, after
     the last look so it is never judged by it; Forge shows its sentence as written (5 December
     2026). ``None`` writes nothing there.
+
+    ``not_done`` (``end_review.not_done``: faults the end review placed in files the builder may
+    not change that are still open, or were sent to a final repair nothing reviewed, and the
+    card's sentence about them) is written as it is under ``not_done``; Forge shows its sentence
+    as written (13 December 2026). ``None`` writes nothing there.
     """
     try:
         from guardkit.orchestrator.paths import TaskArtifactPaths
@@ -1040,6 +1047,8 @@ def write_feature_notes(
             record[RECHECKED_KEY] = {"still_true": len(kept), "no_longer_apply": dropped}
         if unreviewed:
             record[UNREVIEWED_KEY] = unreviewed
+        if not_done:
+            record[NOT_DONE_KEY] = not_done
         path = Path(root) / NOTES_RELATIVE_PATH
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
@@ -1067,6 +1076,7 @@ __all__ = [
     "REPAIR_TURN_ENV",
     "ReviewChange",
     "UNREVIEWED_KEY",
+    "NOT_DONE_KEY",
     "VERDICT_LATER_TASKS_RULE",
     "build_last_look_prompt",
     "build_lookup_prompt",

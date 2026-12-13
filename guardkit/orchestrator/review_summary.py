@@ -9,6 +9,7 @@ a self-contained markdown file alongside the autobuild output directory.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -255,7 +256,12 @@ class ReviewSummaryGenerator:
             )
             findings.append(f"State recovery used: {ids}.")
 
-        if result.success and total_ceiling == 0 and not multi_turn_failures:
+        not_done = self._not_done_sentence()
+        if not_done:
+            findings.append(not_done)
+
+        if (result.success and total_ceiling == 0 and not multi_turn_failures
+                and not not_done):
             findings.append("All tasks completed cleanly with no issues.")
 
         if not findings:
@@ -263,6 +269,23 @@ class ReviewSummaryGenerator:
 
         bullet_lines = "\n".join(f"- {f}" for f in findings)
         return f"## Key Findings\n\n{bullet_lines}"
+
+    def _not_done_sentence(self) -> Optional[str]:
+        """The end review's sentence about faults in files the builder may not change, or None.
+
+        Read from ``end_review/end_review.json`` beside this summary (13 December 2026): a
+        build whose end review left such a fault open, or sent one to a final repair nothing
+        reviewed, is not described as completed cleanly. Never raises.
+        """
+        path = self.output_dir / "end_review" / "end_review.json"
+        try:
+            record = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        except (OSError, ValueError) as exc:
+            logger.warning("The end review record could not be read for the summary: %s", exc)
+            return None
+        found = record.get("not_done") if isinstance(record, dict) else None
+        sentence = found.get("sentence") if isinstance(found, dict) else None
+        return sentence if isinstance(sentence, str) and sentence.strip() else None
 
     # ------------------------------------------------------------------
     # Utilities

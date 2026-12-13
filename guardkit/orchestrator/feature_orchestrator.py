@@ -42,6 +42,7 @@ from rich.table import Table
 
 from guardkit.orchestrator.autobuild import AutoBuildOrchestrator, OrchestrationResult
 from guardkit.orchestrator.agent_invoker import DEFAULT_SDK_TIMEOUT
+from guardkit.orchestrator.protected_paths import PROTECTED_FILE_CLAUSE
 from guardkit.orchestrator.feature_loader import (
     Feature,
     FeatureLoader,
@@ -213,7 +214,8 @@ def end_root_check_feedback(result: Any) -> str:
         "check the merge runs: the root check and every part's tests, on the "
         "whole tree. During the build each task ran only the tests of the "
         "parts it changed. Fix what it reports and keep everything else "
-        "working, then run the project's check. Change any file the fix needs.",
+        "working, then run the project's check. Change any file the fix needs. "
+        + PROTECTED_FILE_CLAUSE,
         "",
         f"Result: {getattr(result, 'detail', '')}",
     ]
@@ -4909,6 +4911,9 @@ The detailed specifications are in the task markdown file.
             unreviewed=_end_review.unreviewed_from_records(
                 self.repo_root, Path(worktree.path), getattr(feature, "id", ""),
                 offered if offered and offered != "unknown" else None,
+            ),
+            not_done=_end_review.not_done_from_records(
+                self.repo_root, getattr(feature, "id", ""),
             ),
         )
 

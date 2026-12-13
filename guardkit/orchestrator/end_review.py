@@ -37,6 +37,15 @@ This is the code that was measured in the head-to-head (its arm 2), with its swi
   faults join the round's; its answer is ``review-N-model-call-answer.txt`` and the round's
   ``model_call`` says what it was given (names only) and found. The review itself, its prompt
   and its shell are unchanged.
+- **Files the builder may not change** (13 December 2026, after FEAT-52B0). A fault the review
+  places in a file that existed at the feature's starting commit under a path the project declares
+  read-only
+  (``autobuild.player.protected_paths``) goes to the repair with one plain sentence saying so: put
+  it right in other files if that can be done, else leave it and say so. A later round's fault on
+  such a file that was already sent to a repair, with the file still unchanged, is not sent again:
+  it is kept as still open, and when nothing else is left the loop ends without a repair, so the
+  last change is the reviewed one. The record's ``not_done`` says, for the merge card, which such
+  faults are still open and which were sent to a final repair that nothing reviewed.
 """
 
 from __future__ import annotations
@@ -45,6 +54,7 @@ import asyncio
 import json
 import logging
 import os
+import posixpath
 import re
 import shutil
 import tempfile
@@ -136,16 +146,195 @@ def parse_faults(answer: Optional[str]) -> List[Dict[str, Any]]:
     return faults
 
 
-def repair_feedback(faults: List[Dict[str, Any]]) -> str:
-    """The builder's instructions for a repair round: every fault, as the review wrote it."""
+#: 13 December 2026: said after each fault the review placed in a file the builder may not change.
+READ_ONLY_SENTENCE = (
+    "This file is read-only for you: if the fault can be put right by changing other files, do that; "
+    "if it can only be put right by changing this file, do not work round the guard; leave it and say "
+    "so in your report."
+)
+
+
+def _path(name: Any) -> str:
+    """A fault's file as a repository path (``./`` and doubled separators removed)."""
+    text = str(name or "").strip()
+    return posixpath.normpath(text) if text else ""
+
+
+def repair_feedback(faults: List[Dict[str, Any]], read_only: Any = ()) -> str:
+    """The builder's instructions for a repair round: every fault, as the review wrote it.
+
+    A fault whose file is in ``read_only`` (files the builder may not change) carries
+    :data:`READ_ONLY_SENTENCE`; with none, the text is what it always was.
+    """
+    read_only = set(read_only or ())
     lines = [
         "The finished feature was reviewed as a whole, and the review found these faults by reading "
         "and running it. Fix every one of them. Each entry gives the place and how to trigger the "
         "fault; make it stop happening and keep everything else working, then run the project's check.",
         "",
     ]
-    lines.extend(f"- {f['file']}:{f['line']}: {f['what']} (how to trigger it: {f['trigger']})" for f in faults)
+    lines.extend(
+        f"- {f['file']}:{f['line']}: {f['what']} (how to trigger it: {f['trigger']})"
+        + (f" {READ_ONLY_SENTENCE}" if _path(f.get("file")) in read_only else "")
+        for f in faults
+    )
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Faults in files the builder may not change (13 December 2026)
+# ---------------------------------------------------------------------------
+#
+# 13 December 2026: on FEAT-52B0 the review twice named a
+# note in two saved files the project declares read-only; both repairs were told "Fix every one of
+# them", the builder worked round the guard, the guard put the files back, and the build merged with
+# a record saying it completed cleanly.
+
+#: A round's faults that were not sent to its repair, each with the reason (record key).
+HELD_BACK = "held_back"
+#: A round's faults in files the builder may not change, as ``file:line`` (record key).
+READ_ONLY_FAULTS = "read_only_faults"
+#: Why a fault is held back.
+ALREADY_SENT = (
+    "an earlier repair was sent this fault's file, which the builder may not change, and the file "
+    "is unchanged"
+)
+#: The card's sentences list at most this many faults, then say how many more.
+NOT_DONE_SHOWN = 6
+
+
+def _key(fault: Dict[str, Any]) -> str:
+    return f"{_path(fault.get('file'))}:{fault.get('line')}"
+
+
+def read_only_files(worktree: Path, base: Optional[str]) -> frozenset:
+    """The files the builder may not change, read from the feature's starting commit; empty when
+    nothing is declared or it cannot be read (logged). Never raises."""
+    if not base:
+        return frozenset()
+    try:
+        from guardkit.orchestrator.protected_paths import protected_files_at_commit
+
+        return frozenset(protected_files_at_commit(Path(worktree), base))
+    except Exception as exc:  # noqa: BLE001 - the repair text simply carries no sentence
+        logger.warning("The read-only files at %s could not be read: %s", str(base)[:12], exc)
+        return frozenset()
+
+
+def _unchanged(worktree: Path, base: Optional[str], path: str, at: Optional[str] = None) -> bool:
+    """Whether ``path`` is at commit ``at`` (HEAD when not given) exactly as it was at ``base``
+    (``False`` when git cannot say)."""
+    if not base:
+        return False
+    now = _git(worktree, "rev-parse", "--verify", "--quiet", f"{at or 'HEAD'}:{path}")
+    then = _git(worktree, "rev-parse", "--verify", "--quiet", f"{base}:{path}")
+    return now is not None and then is not None and now.strip() == then.strip()
+
+
+def split_for_repair(rounds: List[Dict[str, Any]], entry: Dict[str, Any], read_only: Any, worktree: Path,
+                     base: Optional[str]) -> List[Dict[str, Any]]:
+    """The faults of ``entry`` (one of ``rounds``) to send to its repair, recording the rest.
+
+    A fault on a read-only file is held back when an earlier round sent a fault on that file to a
+    repair and the file is still as it was at ``base`` in the commit this round reviewed (HEAD
+    when the round does not say). Records ``READ_ONLY_FAULTS`` and
+    ``HELD_BACK`` on ``entry`` when either has anything in it.
+    """
+    read_only = set(read_only or ())
+    faults = entry.get("faults") or []
+    sent_before: set = set()
+    for earlier in rounds:
+        if earlier is entry:
+            break
+        if "repair" not in earlier:
+            continue
+        held = {_key(f) for f in earlier.get(HELD_BACK) or []}
+        sent_before.update(_path(f.get("file")) for f in earlier.get("faults") or []
+                           if _path(f.get("file")) in read_only and _key(f) not in held)
+    marked = [_key(f) for f in faults if _path(f.get("file")) in read_only]
+    held_back, send = [], []
+    for fault in faults:
+        name = _path(fault.get("file"))
+        if name in sent_before and _unchanged(worktree, base, name, entry.get("reviewed_commit")):
+            held_back.append({**fault, "reason": ALREADY_SENT})
+        else:
+            send.append(fault)
+    # Written only when there is something to say, so a project with no read-only files keeps the
+    # record it always had.
+    for name, value in ((READ_ONLY_FAULTS, marked), (HELD_BACK, held_back)):
+        if value:
+            entry[name] = value
+        else:
+            entry.pop(name, None)
+    return send
+
+
+def _short(text: Any, most: int = 120) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= most else text[:most].rstrip() + "..."
+
+
+def _listed(faults: List[Dict[str, Any]]) -> str:
+    shown = [f"{_key(f)} ({_short(f.get('what'))})" for f in faults[:NOT_DONE_SHOWN]]
+    more = len(faults) - len(shown)
+    return "; ".join(shown) + (f"; and {more} more" if more > 0 else "")
+
+
+def not_done(record: Optional[Dict[str, Any]], worktree: Path, base: Optional[str]) -> Optional[Dict[str, Any]]:
+    """What the merge card must say about faults in files the builder may not change, or ``None``.
+
+    ``open``: the last reviewed round's faults held back (sent to an earlier repair, file unchanged,
+    named again). ``sent_unreviewed``: when no review read the last repair (the round limit, or the
+    review after it could not run), the faults on read-only files sent to it whose files are still
+    unchanged; nothing is claimed about them either way. A repair's ``succeeded`` (its task's own checks passed) is never read
+    as "fixed".
+    """
+    if not isinstance(record, dict):
+        return None
+    rounds = [r for r in record.get("rounds") or [] if isinstance(r, dict)]
+    if not rounds:
+        return None
+    reviewed = [i for i, entry in enumerate(rounds) if entry.get("reviewed")]
+    still_open = list(rounds[reviewed[-1]].get(HELD_BACK) or []) if reviewed else []
+    repaired = [i for i, entry in enumerate(rounds) if "repair" in entry]
+    unreviewed_sent: List[Dict[str, Any]] = []
+    if repaired and not any(i > repaired[-1] for i in reviewed):
+        last = rounds[repaired[-1]]
+        marked = set(last.get(READ_ONLY_FAULTS) or [])
+        held = {_key(f) for f in last.get(HELD_BACK) or []}
+        unreviewed_sent = [f for f in last.get("faults") or []
+                           if _key(f) in marked and _key(f) not in held
+                           and _unchanged(Path(worktree), base, _path(f.get("file")),
+                                          (last.get("repair") or {}).get("after_commit"))]
+    said: List[str] = []
+    if still_open:
+        said.append(
+            f"Not done: the end review placed {_plural(len(still_open), 'fault')} in files the project "
+            "declares read-only for the builder, and they are still open: a repair was sent them, the "
+            f"files were not changed, and the next review named them again: {_listed(still_open)}."
+        )
+    if unreviewed_sent:
+        said.append(
+            f"Not checked: the last repair was sent {_plural(len(unreviewed_sent), 'fault')} the end "
+            "review placed in files the project declares read-only for the builder; the files named "
+            f"were not changed, and no review read the result: {_listed(unreviewed_sent)}."
+        )
+    if not said:
+        return None
+    return {"open": still_open, "sent_unreviewed": unreviewed_sent, "sentence": " ".join(said)}
+
+
+def not_done_from_records(repo_root: Path, feature_id: str) -> Optional[Dict[str, Any]]:
+    """The end review record's ``not_done`` for the merge card, or ``None``. Never raises."""
+    try:
+        record = _read_record(record_dir(Path(repo_root), feature_id) / "end_review.json")
+    except ValueError as exc:
+        logger.warning("The end review record could not be read for its not-done sentence: %s", exc)
+        return None
+    if not record or record.get("feature") not in (None, feature_id):
+        return None
+    found = record.get("not_done")
+    return found if isinstance(found, dict) and found.get("sentence") else None
 
 
 # ---------------------------------------------------------------------------
@@ -1029,6 +1218,17 @@ def run_end_review(orchestrator: Any, feature: Any, worktree: Any, wave_results:
         except Exception as exc:  # noqa: BLE001 - a record never fails a build
             logger.warning("The end review's not-reviewed reason could not be worked out: %s", exc)
         try:
+            from guardkit.orchestrator.seam_checks import resolve_feature_base
+
+            path = Path(worktree.path)
+            said = not_done(record, path, resolve_feature_base(path, feature.id))
+            if said:
+                record["not_done"] = said
+            else:
+                record.pop("not_done", None)
+        except Exception as exc:  # noqa: BLE001 - a record never fails a build
+            logger.warning("The end review's not-done sentence could not be worked out: %s", exc)
+        try:
             if out is not None:
                 _save(out, record)
         except Exception as exc:  # noqa: BLE001 - a record never fails a build
@@ -1064,6 +1264,7 @@ def _run(orchestrator: Any, feature: Any, worktree: Any, wave_results: List[Any]
     _save(out, record)
 
     rounds: List[Dict[str, Any]] = record["rounds"]
+    read_only = read_only_files(worktree_path, base)
     #: This run's last repair result in ``wave_results``. A later repair of the same task supersedes it.
     last_repair: Optional[Any] = None
     round_number = len(rounds) if rounds and "repair" not in rounds[-1] and not rounds[-1].get("error") else len(rounds) + 1
@@ -1101,7 +1302,14 @@ def _run(orchestrator: Any, feature: Any, worktree: Any, wave_results: List[Any]
         faults = entry.get("faults") or []
         if not faults:
             break
-        feedback = repair_feedback(faults)
+        if "repair" not in entry:
+            faults = split_for_repair(rounds, entry, read_only, worktree_path, base)
+            _save(out, record)
+            if not faults:
+                logger.info("End review %s named only faults already sent to a repair, in files the builder may "
+                            "not change and still unchanged; no repair", round_number)
+                break
+        feedback = repair_feedback(faults, read_only)
         (out / f"repair-{round_number}-feedback.txt").write_text(feedback, encoding="utf-8")
         logger.info("End review %s found %s fault(s); repair round %s on %s", round_number, len(faults), round_number, repair_task)
         started = time.time()
