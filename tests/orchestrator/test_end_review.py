@@ -1619,6 +1619,21 @@ def test_without_the_model_settings_no_pass_runs_and_the_record_is_as_released(
     assert not list(end_review.record_dir(tmp_path / "main", FEATURE_ID).glob("*model-call*"))
 
 
+def test_the_no_model_call_line_counts_wherever_it_stands_in_the_answer() -> None:
+    """The first real build with the pass: the evidence came first and the line last."""
+    explained = ("I verified the complete change set against the starting commit:\n\n"
+                 "- no model adapter, prompt builder or CV-read path is touched.\n\n"
+                 "Since no call to the model is added or modified, no model call was made.\n\nNO MODEL CALL\n")
+    assert end_review.said_no_model_call(explained) is True
+    assert end_review.said_no_model_call("NO MODEL CALL") is True
+    assert end_review.said_no_model_call("  no model call  \n") is True
+    assert end_review.said_no_model_call("`NO MODEL CALL`") is True
+    assert end_review.said_no_model_call("NO FAULTS") is False
+    assert end_review.said_no_model_call("There was no model call to make, I think.") is False
+    assert end_review.said_no_model_call(REFUSED_CALL) is False
+    assert end_review.said_no_model_call("") is False
+
+
 def test_a_refused_call_the_pass_found_sends_a_round_the_review_passed_to_repair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

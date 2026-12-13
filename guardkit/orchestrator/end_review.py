@@ -90,6 +90,17 @@ MODEL_CALL_SECONDS = 1500
 #: The pass's answer when the change adds or changes no call to a model.
 NO_MODEL_CALL = "NO MODEL CALL"
 
+
+def said_no_model_call(answer: str) -> bool:
+    """Whether the pass answered that the change adds or changes no call to a model.
+
+    The pass is asked for the single line ``NO MODEL CALL``. On the first real build with the pass
+    (13 December 2026) the model gave its evidence first and the line last, and a rule that looked
+    only at the start of the answer recorded ``no_model_call: false`` for both rounds. The line
+    counts wherever it stands, as a line of its own.
+    """
+    return any(line.strip().strip("`*").upper() == NO_MODEL_CALL for line in (answer or "").splitlines())
+
 _FAULT_LINE = re.compile(r"^\W*FAULT\s+(\S+?):(\d+)\s*::\s*(.+?)\s*::\s*(.+?)\s*$", re.IGNORECASE)
 
 
@@ -906,7 +917,7 @@ def _model_call_round(orchestrator: Any, feature: Any, worktree: Any, base: Opti
     entry["model_call"] = {
         "settings_given": given, **done, "faults": found,
         "answered": bool(answer.strip()) and done.get("faults_from") != FAULTS_FROM_FINDINGS,
-        "no_model_call": answer.strip().upper().startswith(NO_MODEL_CALL),
+        "no_model_call": said_no_model_call(answer),
     }
     faults = list(entry.get("faults") or [])
     seen = {_fault_key(f) for f in faults}
