@@ -27,6 +27,13 @@ December 2026 it moves into the same ``round-<N>/`` as the turn files. This
 covers every re-entry that starts again at turn 1: a gate's repair round, the
 once-per-wave retry of a failed task and the end review's repair.
 
+Since 13 December 2026 the review's whole diff of each turn
+(``review_diff_turn_<n>.diff``, ``build_review.diff_path``) moves too. It is
+numbered by turn like the rest, so a repair round's turn 1 overwrote the
+earlier round's turn-1 diff, and an earlier round's later turns were left
+beside the new round's files under the new round's names. FEAT-A0B7's first
+run of its last task kept its review in ``round-1/`` but not its diff.
+
 A record never fails a build: a folder or file that cannot be moved is logged
 and the round goes ahead as it would have before.
 """
@@ -41,8 +48,9 @@ from typing import Iterable, List, Optional
 
 logger = logging.getLogger(__name__)
 
-#: The turn files of one round: every per-turn record a task writes.
-TURN_FILE_GLOB = "*_turn_*.json"
+#: The turn files of one round: every per-turn record a task writes, and the
+#: review's whole diff of each turn.
+TURN_FILE_GLOBS = ("*_turn_*.json", "review_diff_turn_*.diff")
 
 #: The folder name an archived round goes into.
 ROUND_DIR_PREFIX = "round-"
@@ -90,7 +98,10 @@ def archive_turn_files(task_id: str, folders: Iterable[Path]) -> Optional[int]:
     try:
         folders = [f for f in _unique_folders(folders) if f.is_dir()]
         moving = {
-            folder: sorted(p for p in folder.glob(TURN_FILE_GLOB) if p.is_file())
+            folder: sorted(
+                p for pattern in TURN_FILE_GLOBS for p in folder.glob(pattern)
+                if p.is_file()
+            )
             + [p for p in (folder / MODEL_RECORD_DIR,) if p.is_dir()]
             for folder in folders
         }

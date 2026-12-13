@@ -300,3 +300,62 @@ class TestTheModelRecordMovesWithItsRound:
         kept = folder / "round-1" / "sdk_debug" / "turn_1" / "messages.jsonl"
         assert kept.read_text() == '{"said": "cut off"}\n'
         assert not (folder / "sdk_debug").exists()
+
+
+class TestTheReviewDiffMovesWithItsRound:
+    """13 December 2026: the review's whole diff of each turn
+    (``review_diff_turn_<n>.diff``, written where ``build_review.diff_path``
+    says) is numbered by turn like the turn files, but only ``*.json`` moved:
+    a re-entry's turn 1 overwrote the earlier round's turn-1 diff, and the
+    earlier round's later diffs stayed under the new round's names
+    (FEAT-A0B7's last task kept its first review in ``round-1/`` but not the
+    change it reviewed). The diffs now move into the same ``round-<N>/``."""
+
+    @staticmethod
+    def _diffs(layout: _Layout, label: str, turns: int) -> Dict[int, str]:
+        from guardkit.orchestrator.build_review import diff_path
+
+        written: Dict[int, str] = {}
+        for turn in range(1, turns + 1):
+            path = diff_path(TASK_ID, turn, layout.worktree)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            written[turn] = f"diff --git a/{label}-{turn} b/{label}-{turn}\n"
+            path.write_text(written[turn])
+        return written
+
+    @pytest.mark.parametrize("status", ["completed", "failed"])
+    def test_each_round_keeps_its_own_diffs(self, tmp_path: Path, status: str) -> None:
+        layout = _Layout(tmp_path)
+        layout.write_round("first", 2)
+        first = self._diffs(layout, "first", 2)
+        # The diffs are written to the task's private folder, the one the
+        # reviewer's records live in.
+        assert (layout.private / "review_diff_turn_1.diff").read_text() == first[1]
+        feature = _feature()
+
+        repairs: Dict[str, Dict[int, str]] = {}
+        _reopen(layout, feature, repair_turns=1, label="repair-1", status=status,
+                round_writes=lambda label: repairs.update({label: self._diffs(layout, label, 1)}))
+        _reopen(layout, feature, repair_turns=1, label="repair-2", status=status,
+                round_writes=lambda label: repairs.update({label: self._diffs(layout, label, 1)}))
+
+        round_1 = layout.private / "round-1"
+        assert (round_1 / "review_diff_turn_1.diff").read_text() == first[1]
+        assert (round_1 / "review_diff_turn_2.diff").read_text() == first[2]
+        assert (round_1 / "coach_turn_2.json").exists()
+        round_2 = layout.private / "round-2"
+        assert (round_2 / "review_diff_turn_1.diff").read_text() == repairs["repair-1"][1]
+        assert sorted(p.name for p in round_2.glob("*.diff")) == ["review_diff_turn_1.diff"]
+        # The live names are the latest round's only.
+        live = sorted(p.name for p in layout.private.glob("*.diff"))
+        assert live == ["review_diff_turn_1.diff"]
+        assert (layout.private / "review_diff_turn_1.diff").read_text() == repairs["repair-2"][1]
+
+    def test_a_diff_alone_still_makes_a_round(self, tmp_path: Path) -> None:
+        folder = tmp_path / TASK_ID
+        folder.mkdir()
+        (folder / "review_diff_turn_1.diff").write_text("diff --git a/x b/x\n")
+
+        assert archive_turn_files(TASK_ID, [folder]) == 1
+        assert (folder / "round-1" / "review_diff_turn_1.diff").read_text() == "diff --git a/x b/x\n"
+        assert not (folder / "review_diff_turn_1.diff").exists()
