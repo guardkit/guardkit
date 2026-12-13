@@ -780,6 +780,10 @@ class FeatureOrchestrator:
             self._feature_branch_pinned = False
             self._pinned_feature_branch(worktree)
 
+            # A build of one named task runs no end review, so nothing an earlier
+            # full build's end review record says is read for its card or summary.
+            self._single_task_build = bool(specific_task)
+
             # Phase 2: Wave Execution
             if specific_task:
                 # Execute single task mode
@@ -4895,6 +4899,9 @@ The detailed specifications are in the task markdown file.
         from guardkit.orchestrator import end_review as _end_review
         from guardkit.orchestrator.build_review import LAST_LOOK_IN_BUILDS, write_feature_notes
 
+        # A build of one named task ran no end review: an earlier build's record is not this one's.
+        single_task_build = bool(getattr(self, "_single_task_build", False))
+
         offered = (
             feature_check_candidate_sha(Path(worktree.path)) if success else approved_head
         )
@@ -4908,11 +4915,11 @@ The detailed specifications are in the task markdown file.
                 if final_status == "completed" and LAST_LOOK_IN_BUILDS
                 else None
             ),
-            unreviewed=_end_review.unreviewed_from_records(
+            unreviewed=None if single_task_build else _end_review.unreviewed_from_records(
                 self.repo_root, Path(worktree.path), getattr(feature, "id", ""),
                 offered if offered and offered != "unknown" else None,
             ),
-            not_done=_end_review.not_done_from_records(
+            not_done=None if single_task_build else _end_review.not_done_from_records(
                 self.repo_root, getattr(feature, "id", ""),
             ),
         )
@@ -4981,7 +4988,10 @@ The detailed specifications are in the task markdown file.
             from guardkit.orchestrator.review_summary import ReviewSummaryGenerator
 
             summary_dir = self.repo_root / ".guardkit" / "autobuild" / feature.id
-            generator = ReviewSummaryGenerator(output_dir=summary_dir)
+            generator = ReviewSummaryGenerator(
+                output_dir=summary_dir,
+                end_review_ran=not getattr(self, "_single_task_build", False),
+            )
             summary_result = generator.generate(orchestration_result)
             if summary_result.success:
                 console.print(

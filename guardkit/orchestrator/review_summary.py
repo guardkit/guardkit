@@ -73,8 +73,11 @@ class ReviewSummaryGenerator:
 
     FILENAME = "review-summary.md"
 
-    def __init__(self, output_dir: Path) -> None:
+    def __init__(self, output_dir: Path, end_review_ran: bool = True) -> None:
         self.output_dir = Path(output_dir)
+        # False for a build of one named task, which runs no end review: its folder may hold an
+        # earlier full build's end review record, which is not this build's.
+        self.end_review_ran = end_review_ran
 
     def generate(self, result: FeatureOrchestrationResult) -> ReviewSummaryResult:
         """Generate and write the review summary markdown file.
@@ -276,6 +279,8 @@ class ReviewSummaryGenerator:
         build whose end review left such a fault open, or sent one to a final repair nothing
         reviewed, is not described as completed cleanly. Never raises.
         """
+        if not self.end_review_ran:
+            return None
         try:
             from guardkit.orchestrator.end_review import not_done_in
 

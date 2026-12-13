@@ -270,8 +270,12 @@ def split_for_repair(rounds: List[Dict[str, Any]], entry: Dict[str, Any], read_o
 
 
 def _short(text: Any, most: int = 120) -> str:
+    """``text`` on one line, cut at the last whole word within ``most`` characters, then "..."."""
     text = " ".join(str(text or "").split())
-    return text if len(text) <= most else text[:most].rstrip() + "..."
+    if len(text) <= most:
+        return text
+    cut = text[:most + 1].rsplit(" ", 1)[0] if " " in text[:most + 1] else text[:most]
+    return cut.rstrip() + "..."
 
 
 def _listed(faults: List[Dict[str, Any]]) -> str:

@@ -25,6 +25,7 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -338,6 +339,56 @@ def test_with_the_end_review_switched_off_an_earlier_builds_sentence_is_not_used
     text = ReviewSummaryGenerator(out.parent)._render_key_findings(_result())
     assert SAID["sentence"] not in text
     assert "All tasks completed cleanly with no issues." in text
+
+
+@pytest.mark.parametrize("single_task", [True, False], ids=["one named task", "whole feature"])
+def test_a_build_of_one_named_task_reads_nothing_from_an_earlier_end_review_record(
+        tmp_path: Path, single_task: bool) -> None:
+    from guardkit.orchestrator.feature_orchestrator import FeatureOrchestrator
+    from guardkit.worktrees import Worktree
+
+    repo_root, worktree_path = tmp_path / "main", tmp_path / "worktree"
+    worktree_path.mkdir()
+    out = end_review.record_dir(repo_root, FEATURE_ID)
+    out.mkdir(parents=True)
+    # What an earlier full build of the same feature left.
+    (out / "end_review.json").write_text(json.dumps({"feature": FEATURE_ID, "rounds": [], "not_done": SAID}))
+    orchestrator = FeatureOrchestrator(repo_root=repo_root, max_turns=1, worktree_manager=MagicMock(), quiet=True)
+    orchestrator._single_task_build = single_task
+    feature = SimpleNamespace(id=FEATURE_ID, tasks=[], execution=SimpleNamespace())
+    worktree = Worktree(task_id=FEATURE_ID, branch_name=f"autobuild/{FEATURE_ID}", path=worktree_path,
+                        base_branch="main")
+    earlier_unreviewed = {"sentence": "an earlier build's changes no review read"}
+    with patch.object(orchestrator, "_write_code_checks_summary"), \
+            patch.object(orchestrator, "_last_look", return_value=None), \
+            patch.object(orchestrator, "_display_summary"), \
+            patch("guardkit.orchestrator.feature_orchestrator.FeatureLoader.save_feature"), \
+            patch("guardkit.orchestrator.feature_orchestrator.feature_check_candidate_sha", return_value="abc"), \
+            patch.object(end_review, "unreviewed_from_records", return_value=earlier_unreviewed) as older:
+        orchestrator._finalize_phase(feature, [], worktree)
+
+    notes = json.loads((worktree_path / NOTES_RELATIVE_PATH).read_text())
+    summary = (out.parent / ReviewSummaryGenerator.FILENAME).read_text()
+    if single_task:
+        assert NOT_DONE_KEY not in notes and "unreviewed" not in notes
+        older.assert_not_called()
+        assert SAID["sentence"] not in summary
+    else:
+        assert notes[NOT_DONE_KEY] == SAID and notes["unreviewed"] == earlier_unreviewed
+        assert SAID["sentence"] in summary
+        assert "completed cleanly" not in summary
+
+
+def test_a_cut_fault_text_ends_at_a_whole_word() -> None:
+    what = ("the product-shape saved search-results note does not say the data is in the product's own shape, "
+            "not Parallel's, and does not say which fields")
+    said = end_review._short(what)
+    assert said == ("the product-shape saved search-results note does not say the data is in the product's own "
+                    "shape, not Parallel's, and...")
+    assert what.startswith(said[:-3]) and what[len(said) - 3] == " "
+    assert end_review._short("word " * 24 + "w") == ("word " * 24).rstrip() + "..."
+    assert end_review._short("x" * 130) == "x" * 120 + "..."   # one word longer than the limit
+    assert end_review._short("short text") == "short text"
 
 
 def test_without_the_sentence_the_summary_is_as_before(tmp_path: Path) -> None:
