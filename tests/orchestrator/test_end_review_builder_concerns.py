@@ -131,6 +131,20 @@ def test_very_many_tasks_still_stay_within_the_bound_and_count_the_rest(tmp_path
     assert section.rstrip().endswith(f"({100 - len(shown)} more concern(s) left out for length.)")
 
 
+def test_the_closing_count_is_every_concern_not_shown_and_no_more(tmp_path: Path) -> None:
+    """Each concern is counted once: a task whose later concerns were skipped, and which then does not fit."""
+    ids = [f"TASK-{n:03d}" for n in range(100)]
+    for task in ids:
+        _report(tmp_path, f"{task}/player_turn_1.json", [f"{task} " + "x" * 900, "second " + "y" * 900])
+
+    section = end_review.builder_concerns_section(_feature(*ids), tmp_path)
+
+    assert len(section) <= end_review.BUILDER_CONCERNS_CHARS
+    shown = sum(1 for line in section.splitlines() if line.startswith("- "))
+    assert 0 < shown < 200
+    assert section.rstrip().endswith(f"({200 - shown} more concern(s) left out for length.)")
+
+
 def test_one_task_s_concern_is_cut_to_the_concern_limit(tmp_path: Path) -> None:
     _report(tmp_path, "TASK-A/player_turn_1.json", ["z" * 5000])
     section = end_review.builder_concerns_section(_feature("TASK-A"), tmp_path)

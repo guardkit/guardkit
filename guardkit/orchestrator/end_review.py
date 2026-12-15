@@ -461,16 +461,18 @@ def builder_concerns_section(feature: Any, worktree: Path) -> str:
         for number, ((task, concerns), title) in enumerate(zip(found, titles)):
             block = ["", title]
             room = share
+            skipped = 0
             for index, text in enumerate(concerns):
                 if index and room < 80:  # each task shows its first concern, cut to its share
-                    left_out += len(concerns) - index
+                    skipped = len(concerns) - index
                     break
                 shown = _cut(text, max(min(CONCERN_CHARS, room - 3), 40))
                 block.append(f"- {shown}")
                 room -= len(shown) + 3
             if len("\n".join(lines + block)) + _CLOSING_CHARS > BUILDER_CONCERNS_CHARS:
-                left_out += sum(len(rest) for _, rest in found[number:])
+                left_out += sum(len(rest) for _, rest in found[number:])  # this task's are all in here
                 break
+            left_out += skipped
             lines.extend(block)
         if left_out:
             lines.extend(["", f"({left_out} more concern(s) left out for length.)"])
@@ -1127,7 +1129,8 @@ def _review_once(orchestrator: Any, feature: Any, worktree: Any, base: Optional[
         code = _copy_of(Path(worktree.path), copy)
         change = build_review.write_change(feature.id, round_number, code, base)
         section = build_review._change_section(change, "feature")
-        prompt = build_prompt(feature, request, section + builder_concerns_section(feature, Path(worktree.path)), round_number)
+        concerns = builder_concerns_section(feature, Path(worktree.path))
+        prompt = build_prompt(feature, request, section + concerns, round_number)
         invoker = AgentInvoker(
             worktree_path=code,
             sdk_timeout_seconds=orchestrator.sdk_timeout or DEFAULT_SDK_TIMEOUT,
