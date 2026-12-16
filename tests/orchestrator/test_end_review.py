@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -67,9 +68,18 @@ def _write(root: Path, rel: str, text: str) -> Path:
     return path
 
 
+#: The date every commit made by ``_commit`` carries (16 December 2026). Git puts the date in
+#: the commit ID, so with the clock's date two rounds that commit the same things got different
+#: IDs whenever they fell in different seconds, and a test comparing their prompts failed at
+#: random. With one date a commit's ID depends only on what is committed.
+_COMMIT_DATE = "2026-01-01T00:00:00+00:00"
+
+
 def _commit(root: Path, message: str) -> str:
     _git(root, "add", "-A")
-    _git(root, "commit", "-q", "-m", message)
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=str(root), check=True,
+                   capture_output=True, text=True,
+                   env={**os.environ, "GIT_AUTHOR_DATE": _COMMIT_DATE, "GIT_COMMITTER_DATE": _COMMIT_DATE})
     return _git(root, "rev-parse", "HEAD")
 
 
