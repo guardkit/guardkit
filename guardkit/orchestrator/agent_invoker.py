@@ -2135,6 +2135,12 @@ class AgentInvoker:
         # (guardkit/orchestrator/repair_round.py). ``None`` on every ordinary
         # turn; nothing on disk sets it.
         self.repair_round: Optional[Any] = None
+        # 12 December 2026 (ai-transition docs/designs/repair-after-failed-
+        # feature-check-2026-12-12.md): names and values set in the builder's
+        # shell alone, the whole-feature check's FACTORY_MODEL_URL and
+        # FACTORY_MODEL_NAME in a whole-feature repair round. Set by AutoBuild
+        # before each builder turn; empty (the default) changes nothing.
+        self.player_shell_settings: Dict[str, str] = {}
         self._venv_python: Optional[str] = venv_python
         self.max_turns_per_agent = max_turns_per_agent
         self.sdk_timeout_seconds = sdk_timeout_seconds
@@ -2793,6 +2799,7 @@ class AgentInvoker:
                     resume_session_id=self._last_session_id,
                     task_id=task_id,
                     turn=turn,
+                    **self._player_shell_kwargs(),
                 )
 
                 # Load and validate Player report
@@ -2967,6 +2974,20 @@ class AgentInvoker:
             # ``AutoBuildOrchestrator(ablation_mode=True)``, would skip those
             # checks too.) ``GUARDKIT_PER_TASK_REVIEW=1`` brings it back.
             per_task_review = end_review.per_task_review_on()
+            # 12 December 2026 (ai-transition docs/designs/repair-after-failed-
+            # feature-check-2026-12-12.md): a whole-feature repair round's
+            # turns are reviewed even with the per-task reviewer off. The
+            # repair runs after the end review, so nothing else reads it, and
+            # a repair that loosened the check it failed (FEAT-A0B7) went
+            # through unread. The review sees the check's section below.
+            if not per_task_review and isinstance(
+                getattr(evidence_bundle, "whole_feature_check", None), dict
+            ):
+                per_task_review = True
+                logger.info(
+                    "[%s] Turn %s: a whole-feature check repair, so the "
+                    "reviewer reads this turn.", task_id, turn,
+                )
 
             change = build_review.write_change(
                 task_id, turn, self.worktree_path, getattr(self, "_baseline_commit", None)
@@ -3078,6 +3099,16 @@ class AgentInvoker:
 
             # The feature's declared smoke command ran and failed.
             self._apply_runtime_parity_guard(
+                decision=decision,
+                evidence_bundle=evidence_bundle,
+                task_id=task_id,
+                turn=turn,
+                coach_output_path=coach_output_path,
+            )
+
+            # The project's whole-feature check ran on a repair turn's code
+            # and failed (12 December 2026).
+            self._apply_whole_feature_check_guard(
                 decision=decision,
                 evidence_bundle=evidence_bundle,
                 task_id=task_id,
@@ -4222,6 +4253,16 @@ The builder's concerns, what it says remains, and the files git saw it create an
             decision, coach_output_path, tag="review-repair-turn", kind="annotated"
         )
 
+    def _player_shell_kwargs(self) -> Dict[str, Any]:
+        """``{"shell_settings": ...}`` for a builder invocation, or ``{}``.
+
+        12 December 2026: the whole-feature check's model settings in a
+        whole-feature repair round (``player_shell_settings``, set by
+        AutoBuild). Empty otherwise, so every other call is as released.
+        """
+        settings = dict(getattr(self, "player_shell_settings", None) or {})
+        return {"shell_settings": settings} if settings else {}
+
     def _enforce_repair_round_protected(
         self,
         *,
@@ -4356,6 +4397,15 @@ The builder's concerns, what it says remains, and the files git saw it create an
             "for the criterion's behaviour, the check has to change. If it did "
             "not, the criterion should go. You do not approve a plan criterion "
             "away: only a person or the planner can drop it.",
+            "",
+            "A turn that makes the check pass by changing what it expects (the "
+            "answers it expects, or how strictly it compares the product's "
+            "answers with them) has not repaired the product. Report it as "
+            "NOT_IMPLEMENTED at the changed line of the check, unless the "
+            "request's words ask for that change or the builder's report shows "
+            "the check compared the wrong thing. A change to a file another "
+            "task of this build wrote is not OUTSIDE_TASK when fixing the "
+            "check's failure needs it.",
             "",
             "### On this turn's code",
             "",
@@ -7038,6 +7088,85 @@ The builder's concerns, what it says remains, and the files git saw it create an
             decision, coach_output_path, tag="TASK-AB-COACHRUNPARITY01"
         )
 
+    def _apply_whole_feature_check_guard(
+        self,
+        *,
+        decision: Dict[str, Any],
+        evidence_bundle: Optional["CoachEvidenceBundle"],
+        task_id: str,
+        turn: int,
+        coach_output_path: Path,
+    ) -> None:
+        """Send back a repair turn whose own run of the whole-feature check failed.
+
+        12 December 2026 (ai-transition docs/designs/repair-after-failed-
+        feature-check-2026-12-12.md). In a whole-feature repair round the
+        Coach's evidence runs the project's check once on the turn's code
+        (``feature_check.whole_feature_check_record``). Since the per-task
+        reviewer went (12 November) nothing read that run: in 12 of the 15
+        failed repairs since 26 November it failed and the turn was approved
+        anyway, and a whole second attempt then ran on the same code. It is
+        the project's declared check, so it is held as the other declared
+        checks are: only a run that ran and failed (time-outs included) sends
+        the turn back; a run that was skipped, could not run or passed changes
+        nothing. Mutates ``decision`` and re-persists it.
+        """
+        if decision.get("decision") not in ("approve", "feedback"):
+            return
+        record = getattr(evidence_bundle, "whole_feature_check", None)
+        if not isinstance(record, dict) or record.get("ran") is not True:
+            return
+        if record.get("outcome") != "failed":
+            return
+        from guardkit.orchestrator.feature_check import cut_tail
+
+        exit_code = record.get("exit_code")
+        reason = (
+            "it timed out" if record.get("timed_out")
+            else f"exit={exit_code}, expected=0"
+        )
+        stdout = cut_tail(str(record.get("stdout_tail") or ""), 3000)
+        stderr = cut_tail(str(record.get("stderr_tail") or ""), 1000)
+        output = "\n\n".join(
+            part for part in (
+                f"stdout (the end):\n{stdout}" if stdout else "",
+                f"stderr (the end):\n{stderr}" if stderr else "",
+            ) if part
+        ) or "(the check printed nothing)"
+        description = (
+            "The project's whole-feature check was run on this turn's code and "
+            f"still fails ({reason}), so this repair is not done. The "
+            "instructions this repair started with still hold. Its output is "
+            "below."
+        )
+        category = "whole_feature_check"
+        issue = {
+            "severity": "must_fix",
+            "category": category,
+            "description": description,
+            "test_output": output,
+            "details": {
+                "command": record.get("command"),
+                "exit_code": exit_code,
+                "timed_out": bool(record.get("timed_out")),
+                "candidate_sha": record.get("candidate_sha"),
+            },
+        }
+        issues = decision.setdefault("issues", [])
+        if not any(i.get("category") == category for i in issues if isinstance(i, dict)):
+            issues.insert(0, issue)
+        if decision.get("decision") == "approve":
+            logger.warning(
+                "[%s] Turn %s: the whole-feature check still fails on this "
+                "repair turn's code (%s), so the turn goes back to the builder.",
+                task_id, turn, reason,
+            )
+            decision["decision"] = "feedback"
+            decision["rationale"] = description
+        self._persist_coach_decision(
+            decision, coach_output_path, tag="WHOLE-FEATURE-CHECK-GUARD"
+        )
+
     def _apply_security_check_guard(
         self,
         *,
@@ -7890,6 +8019,7 @@ The builder's concerns, what it says remains, and the files git saw it create an
                 resume_session_id=self._last_session_id,
                 task_id=task_id,
                 turn=turn,
+                **self._player_shell_kwargs(),
             )
 
             # Add small delay to allow filesystem buffering to complete
@@ -9001,6 +9131,9 @@ This summary will be parsed automatically. Use the exact marker formats shown ab
                     ),
                     pinned_toolchain=self._pinned_toolchain_reader(task_id),
                     language_servers=self._builder_language_servers(task_id),
+                    # 12 December 2026: the whole-feature check's model settings
+                    # in a whole-feature repair round, only when there are some.
+                    **self._player_shell_kwargs(),
                 )
 
                 # 3 October 2026: keep the scratch folder only if the

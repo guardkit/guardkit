@@ -76,6 +76,7 @@ from guardkit.orchestrator.feature_check import (
     FeatureCheckOutcome,
     FeatureCheckRepair,
     stopped_because_line,
+    build_changed_files,
     build_feature_check_feedback,
     candidate_sha as feature_check_candidate_sha,
     factory_model_settings,
@@ -2134,6 +2135,7 @@ The detailed specifications are in the task markdown file.
             return None
 
         from guardkit.orchestrator.end_review import REPAIR_ROUNDS
+        from guardkit.orchestrator.seam_checks import resolve_feature_base
 
         # The wave this check's own repairs re-enter, chosen before any root
         # repair is added to the results, so its route stays as it was.
@@ -2236,8 +2238,21 @@ The detailed specifications are in the task markdown file.
 
             retries_remaining -= 1
             repairs_left -= 1
+            # 12 December 2026 (ai-transition docs/designs/repair-after-
+            # failed-feature-check-2026-12-12.md): the repair is told it may
+            # change any file this build changed, whichever task wrote it (the
+            # wave it re-opens is still the last), and, when its shell has the
+            # check's model, to run the check against it before it finishes.
+            # The settings are worked out once: the text's model paragraph and
+            # the builder's shell both come from this one value.
+            repair_shell_settings = factory_model_settings(self.model)
             feedback = build_feature_check_feedback(
-                attempt, request_words=request_words, titles=titles
+                attempt, request_words=request_words, titles=titles,
+                build_files=build_changed_files(
+                    Path(worktree.path),
+                    resolve_feature_base(Path(worktree.path), feature.id),
+                ),
+                model_in_shell=bool(repair_shell_settings),
             )
             # Saved as sent, the same text, and named in the failed attempt's
             # record (5 December 2026). Never fails the repair.
@@ -2264,6 +2279,7 @@ The detailed specifications are in the task markdown file.
                 run=lambda: self._one_feature_check_attempt(
                     failed_attempt_number, declaration, feature, worktree
                 ),
+                shell_settings=dict(repair_shell_settings),
             )
             try:
                 wave_result = self._execute_wave(

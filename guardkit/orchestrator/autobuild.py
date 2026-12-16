@@ -5331,6 +5331,12 @@ class AutoBuildOrchestrator:
                 self._log_memory_turn("builder", task_id, turn, skip=self._memory_skip())
                 self._last_player_context_status = ContextStatus(status="disabled")
 
+            # 12 December 2026 (ai-transition docs/designs/repair-after-failed-
+            # feature-check-2026-12-12.md): in a whole-feature repair round the
+            # builder's shell gets the check's own model settings, so the
+            # repair can try its fix against what failed. Nothing otherwise.
+            self._agent_invoker.player_shell_settings = self._repair_model_settings()
+
             result = loop.run_until_complete(
                 self._agent_invoker.invoke_player(
                     task_id=task_id,
@@ -6267,6 +6273,34 @@ class AutoBuildOrchestrator:
             duration_seconds=time.time() - start_time,
             error=detail,
         )
+
+    def _repair_model_settings(self) -> Dict[str, str]:
+        """The whole-feature check's ``FACTORY_MODEL_URL`` and ``FACTORY_MODEL_NAME``, or ``{}``.
+
+        Only in a whole-feature repair round (12 December 2026): the settings
+        the round's record carries (``FeatureCheckRepair.shell_settings``, the
+        same value that decided the repair's text), or, when a caller made the
+        record without them, the same two settings the check is given, worked
+        out the same way (``feature_check.factory_model_settings`` with the
+        build's model). No key. ``{}`` outside such a round, or when the build's
+        model address is not a local seat. Never raises.
+        """
+        repair = getattr(self, "_feature_check_repair", None)
+        if repair is None:
+            return {}
+        try:
+            carried = getattr(repair, "shell_settings", None)
+            if isinstance(carried, dict):
+                return {str(k): str(v) for k, v in carried.items()}
+            from guardkit.orchestrator.feature_check import factory_model_settings
+
+            return factory_model_settings(getattr(self, "_model_name", None))
+        except Exception as exc:  # noqa: BLE001 — a setting never fails a turn
+            logger.warning(
+                "The repair's model settings could not be worked out: %s",
+                type(exc).__name__,
+            )
+            return {}
 
     def _attach_whole_feature_check(
         self, evidence_bundle: Any, turn: int

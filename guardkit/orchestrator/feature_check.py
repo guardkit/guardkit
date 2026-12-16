@@ -196,6 +196,59 @@ def candidate_sha(worktree_root: Path) -> str:
     return (proc.stdout or "").strip() or "unknown"
 
 
+#: How many of the build's changed files the repair's instructions name.
+BUILD_FILES_SHOWN = 80
+
+
+def build_changed_files(worktree_root: Path, base: Optional[str]) -> Optional[List[str]]:
+    """The files this build changed that a repair may change, or ``None``.
+
+    For the repair's instructions (12 December 2026): any of these may hold
+    the fault, whichever task wrote it. Git's names from ``base`` to HEAD,
+    leaving out what the repair round itself refuses to let a repair change
+    (``repair_round``): GuardKit's own records (``factory_owned_path``: its
+    ``.guardkit/`` folder, task files and the like) and the protected files
+    (``protected_files``), so the list never names a file the round will send
+    back. If the protected files cannot be worked out, only GuardKit's own
+    records are left out. ``None`` when the base is not known or git cannot
+    answer, so the instructions say nothing rather than a wrong list. Never
+    raises.
+    """
+    if not base:
+        return None
+    try:
+        proc = run_git(
+            ["diff", "--name-only", "--no-renames", str(base), "HEAD"],
+            cwd=str(worktree_root),
+            timeout=60,
+        )
+    except Exception as exc:  # noqa: BLE001 — a list never fails a build
+        logger.warning("feature check: could not list the build's files: %s", exc)
+        return None
+    if proc.returncode != 0:
+        return None
+    from guardkit.orchestrator.repair_round import (
+        display_key,
+        factory_owned_path,
+        protected_files,
+    )
+
+    try:
+        protected = {display_key(key) for key in protected_files(Path(worktree_root))}
+    except Exception as exc:  # noqa: BLE001 — the list is still useful without it
+        logger.warning(
+            "feature check: the repair round's protected files could not be "
+            "worked out for the repair's file list: %s", type(exc).__name__,
+        )
+        protected = set()
+    names = (line.strip() for line in (proc.stdout or "").splitlines())
+    return [
+        name for name in names
+        if name and not name.startswith(".guardkit/")
+        and not factory_owned_path(name) and name not in protected
+    ]
+
+
 # =========================================================================
 # Attempts and the receipt
 # =========================================================================
@@ -514,11 +567,18 @@ class FeatureCheckRepair:
     evidence calls it at most once per Coach turn, on a single-task wave only.
     Only the whole-feature repair round builds one; every other wave gets
     ``None`` and runs exactly as before.
+
+    ``shell_settings`` (12 December 2026) is the check's model address and
+    name for the builder's shell, worked out once by the feature orchestrator
+    from the same value that decides whether the repair's text tells it to run
+    the check against the model, so the text and the shell cannot disagree.
+    ``None`` when the caller did not work them out.
     """
 
     failed_attempt: FeatureCheckAttempt
     request_words: str = ""
     run: Optional[Callable[[], FeatureCheckAttempt]] = None
+    shell_settings: Optional[Dict[str, str]] = None
 
 
 def whole_feature_check_record(
@@ -1243,6 +1303,8 @@ def build_feature_check_feedback(
     *,
     request_words: str,
     titles: Sequence[str],
+    build_files: Optional[Sequence[str]] = None,
+    model_in_shell: bool = False,
 ) -> str:
     """Compose the Player-facing feedback for a failed whole-feature check.
 
@@ -1254,6 +1316,25 @@ def build_feature_check_feedback(
     check failed on a feature the request never touched, and the old "the
     parts are right ... fix the feature" led FEAT-050F's builder to change
     product code its test-only request said stays as it is).
+
+    12 December 2026 (ai-transition docs/designs/repair-after-failed-feature-
+    check-2026-12-12.md). FEAT-A0B7's repair found the cause in the product's
+    instructions to the model, written by an earlier task, left that file
+    alone because it was "not in this task's file list", and made the check
+    accept ``unknown`` for ``gap`` instead. So:
+
+    * "you must not edit it" now names what is not to change: what the check
+      expects and how strictly it compares. Some check faults are real (the
+      same build's "stock or warehouse" miss was probably the check matching
+      the wrong answer row), so another fault in the check may be corrected,
+      said first in the report.
+    * ``build_files`` (the files this build changed since its base, from git,
+      less what the repair round refuses: ``build_changed_files``) are named,
+      with the plain statement that this repair may change any of them
+      whatever task wrote them. ``None`` leaves the paragraph out.
+    * ``model_in_shell``: the repair's shell has ``FACTORY_MODEL_URL`` and
+      ``FACTORY_MODEL_NAME`` (the check's own model settings), so it is told
+      to run the check against that model before it finishes.
     """
     if attempt.timed_out:
         reason = "it timed out"
@@ -1270,8 +1351,14 @@ def build_feature_check_feedback(
         "only this request. Compare its failing lines with what this request "
         "asked for: if the failure is in what this request asked for, fix "
         "that; if it is in behaviour the request did not ask to change, do "
-        "not change that code and say so in your report. The check is the "
-        "project's, and you must not edit it. " + PROTECTED_FILE_CLAUSE,
+        "not change that code and say so in your report. Fix what the product "
+        "does. What the check expects is the project's, and you must not edit "
+        "it: the answers it expects, and how strictly it compares the "
+        "product's answers with them, stay as they are unless the request's "
+        "words ask for a change. If the check is wrong in some other way (for "
+        "example it compared the wrong part of the product's answer), you may "
+        "correct that one fault; say so first in your report, with the line "
+        "and why. " + PROTECTED_FILE_CLAUSE,
         "",
         f"Check command:\n{attempt.command}",
         "",
@@ -1302,6 +1389,31 @@ def build_feature_check_feedback(
             "",
             "The scenarios this feature promised:\n"
             + "\n".join(f"  - {title}" for title in titles),
+        ]
+    if build_files is not None:
+        files = [str(name) for name in build_files if str(name).strip()]
+        shown = files[:BUILD_FILES_SHOWN]
+        more = len(files) - len(shown)
+        sections += [
+            "",
+            "Any task of this build may have written the code at fault, not "
+            "only the task this repair re-opens. This repair may change any "
+            "of the files below, whichever task wrote it; its own task's "
+            "file list does not limit it. The files this build changed "
+            "(GuardKit's own records and the files a repair round protects "
+            "are left out):\n"
+            + ("\n".join(f"  - {name}" for name in shown) or "  (none)")
+            + (f"\n  - and {more} more (git diff --name-only against the "
+               "build's starting commit lists them all)" if more > 0 else ""),
+        ]
+    if model_in_shell:
+        sections += [
+            "",
+            f"The model the check calls is set in your shell: "
+            f"${MODEL_URL_SETTING}, model ${MODEL_NAME_SETTING}. Before you "
+            "finish, run the check against it (only the part that failed, if "
+            "the check can run one part on its own), and finish when it "
+            "passes there.",
         ]
     return "\n".join(sections).strip()
 
@@ -1345,4 +1457,6 @@ __all__ = [
     "scenario_titles",
     "tail_lines",
     "write_feature_check_receipt",
+    "BUILD_FILES_SHOWN",
+    "build_changed_files",
 ]
