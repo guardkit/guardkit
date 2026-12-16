@@ -2183,3 +2183,65 @@ class TestLanguageServersReachTheHarness:
         select_harness(env_var=_TEST_ENV_VAR, model=MagicMock(), cwd=tmp_path,
                        harness_role="coach", language_servers=None)
         assert "language_servers" not in seen[0]
+
+
+class TestWebDoorReachesTheHarness:
+    """12 December 2026 (ai-transition docs/designs/web-tools-and-sandbox-reach-2026-12-12.md):
+    the factory's web door address reaches ``LangGraphHarness`` when the
+    invoker passes it; an older guardkitfactory that cannot take it still
+    runs, without the web tools; ``None`` is never passed."""
+
+    _DOOR = "http://192.0.2.1:31826"
+
+    @_requires_guardkitfactory
+    def test_the_real_harness_receives_it(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from guardkitfactory.harness import LangGraphHarness
+
+        if not selector_module._factory_accepts_kwarg(LangGraphHarness, "web_door"):
+            pytest.skip("the installed guardkitfactory predates web_door")
+        monkeypatch.setenv(_TEST_ENV_VAR, "langgraph")
+        harness = select_harness(
+            env_var=_TEST_ENV_VAR, model=MagicMock(), cwd=tmp_path,
+            harness_role="coach", web_door=self._DOOR,
+        )
+        assert harness.web_door == self._DOOR
+
+    def test_an_older_factory_runs_without_it(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setenv(_TEST_ENV_VAR, "langgraph")
+        captured = _install_fake_guardkitfactory(
+            monkeypatch, lambda worktree, **kwargs: worktree
+        )
+        # The reviewer role: a factory this old has no Player seam at all, so
+        # a builder could not start on it whatever the door; the selector's
+        # web_door handling is the same for every role.
+        with caplog.at_level(logging.INFO, logger=selector_module.__name__):
+            select_harness(
+                env_var=_TEST_ENV_VAR, model=MagicMock(), cwd=tmp_path,
+                harness_role="coach", web_door=self._DOOR,
+            )
+        assert "harness" in captured
+        assert any("cannot take web_door" in r.getMessage() for r in caplog.records)
+
+    def test_none_is_not_passed_and_a_door_is(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv(_TEST_ENV_VAR, "langgraph")
+        seen: list[dict[str, Any]] = []
+
+        class _Harness:
+            def __init__(self, *, web_door: Any = None, **kwargs: Any) -> None:
+                seen.append({**kwargs, **({"web_door": web_door} if web_door else {})})
+
+        _install_fake_guardkitfactory(monkeypatch, lambda worktree, **kwargs: worktree)
+        sys.modules["guardkitfactory.harness"].LangGraphHarness = _Harness  # type: ignore[attr-defined]
+        select_harness(env_var=_TEST_ENV_VAR, model=MagicMock(), cwd=tmp_path,
+                       harness_role="coach", web_door=None)
+        select_harness(env_var=_TEST_ENV_VAR, model=MagicMock(), cwd=tmp_path,
+                       harness_role="player", web_door=self._DOOR)
+        assert "web_door" not in seen[0]
+        assert seen[1]["web_door"] == self._DOOR
