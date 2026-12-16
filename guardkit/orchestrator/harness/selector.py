@@ -1175,6 +1175,10 @@ def select_harness(
     # ``code_references``. Since 31 October the SDK harness also runs them,
     # as a Claude Code plugin.
     language_servers = harness_kwargs.pop("language_servers", None)
+    # 12 December 2026 (ai-transition docs/designs/web-tools-and-sandbox-reach-2026-12-12.md):
+    # the factory's web door address, for the roles the invoker gives web
+    # search and page reading. LangGraph only: the SDK harness never sees it.
+    web_door = harness_kwargs.pop("web_door", None)
     # 2 December 2026 (FEAT-DD93): a zero-argument reader of the task's pinned
     # toolchain copy. The LangGraph builder starts from it when the working
     # copy's ``toolchain:`` block is rejected; without it, that still refuses.
@@ -1456,6 +1460,16 @@ def select_harness(
                     "give the end review its clock, so it is not told the time left "
                     "and a late command is not limited; install the matching Factory "
                     "revision."
+                )
+        if web_door is not None:
+            if _factory_accepts_kwarg(LangGraphHarness, "web_door"):
+                langgraph_kwargs["web_door"] = web_door
+            else:
+                logger.info(
+                    "select_harness(langgraph): the installed guardkitfactory "
+                    "cannot take web_door, so this %s has no web search or "
+                    "page reading.",
+                    harness_role or "harness",
                 )
         if language_servers is not None:
             if _factory_accepts_kwarg(LangGraphHarness, "language_servers"):

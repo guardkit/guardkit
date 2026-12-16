@@ -1951,6 +1951,18 @@ class ToolCallCounter:
         return sum(self.counts().values())
 
 
+#: 12 December 2026 (ai-transition docs/designs/web-tools-and-sandbox-reach-2026-12-12.md):
+#: the factory's web door, an address on the gateway like the model door's.
+#: Forge hands it into the sandbox; unset, no agent has web tools.
+WEB_DOOR_ENV = "FACTORY_WEB_DOOR_URL"
+
+
+def factory_web_door() -> Optional[str]:
+    """The web door's address from this process's settings, or ``None``."""
+    value = os.environ.get(WEB_DOOR_ENV, "").strip()
+    return value or None
+
+
 def _bound_tool_names(harness: Any, allowed_tools: Any, role: str) -> frozenset:
     """The tool names a harness binds for this invocation, for the counter.
 
@@ -5200,6 +5212,16 @@ The builder's concerns, what it says remains, and the files git saw it create an
                     if agent_type == "coach" and shell_role is None
                     and allowed_tools and not synthesis
                     else None
+                ),
+                # 12 December 2026: the web door, for the builder only (the
+                # end review's is a separate measured change); never for a
+                # specialist, the review look-up pass or the verdict call.
+                **(
+                    {"web_door": web_door}
+                    if (web_door := factory_web_door()) is not None
+                    and agent_type == "player" and shell_role is None
+                    and not synthesis
+                    else {}
                 ),
                 # 19 October 2026: only when a caller names one (a specialist).
                 **({"shell_role": shell_role} if shell_role is not None else {}),
@@ -9001,6 +9023,12 @@ This summary will be parsed automatically. Use the exact marker formats shown ab
                     ),
                     pinned_toolchain=self._pinned_toolchain_reader(task_id),
                     language_servers=self._builder_language_servers(task_id),
+                    # 12 December 2026: the web door, as on the direct route.
+                    **(
+                        {"web_door": web_door}
+                        if (web_door := factory_web_door()) is not None
+                        else {}
+                    ),
                 )
 
                 # 3 October 2026: keep the scratch folder only if the
