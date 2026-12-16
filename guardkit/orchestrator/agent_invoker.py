@@ -4337,31 +4337,59 @@ The builder's concerns, what it says remains, and the files git saw it create an
         characters. Nothing is parsed from the output. The instructions say
         the committed check decides the build and how to apply the
         request-first rule; the decision grammar is unchanged.
+
+        16 December 2026 (ai-transition docs/designs/repair-after-failed-
+        feature-check-2026-12-12.md, version 2): when a run's record carries
+        refused model calls, the run's block also shows the model server's
+        own messages, the same lines the repair is given
+        (``model_refusal_lines``). In the first replay the reviewer had only
+        the check's "the model could not be reached" and three times in six
+        asked for the right product repair to be undone. The lines share the
+        run's 4,000 characters (at most half of them; the output keeps the
+        rest), so a run with no refused call is shown exactly as before.
         """
         record = getattr(evidence_bundle, "whole_feature_check", None)
         if not isinstance(record, dict):
             return ""
-        from guardkit.orchestrator.feature_check import cut_tail
+        from guardkit.orchestrator.feature_check import (
+            cut,
+            cut_tail,
+            model_refusal_lines,
+        )
 
         limit = cls._COACH_WHOLE_FEATURE_OUTPUT_LIMIT
 
         def _run_block(run: Dict[str, Any]) -> List[str]:
+            refusals = "\n".join(model_refusal_lines(run.get("model_calls")))
+            refusals = cut(refusals, limit // 2) if refusals else ""
+            room = limit - len(refusals)
             stdout = str(run.get("stdout_tail") or "")
             stderr = str(run.get("stderr_tail") or "")
             # stdout first (coach review F2, 19 October 2026): a check's
             # failing lines are usually there, so a stdout that fits is kept
             # whole. stderr keeps a small floor when it has anything, and
             # otherwise only the room stdout left. The end of each stream is
-            # kept when cut; together they never pass the limit.
+            # kept when cut; together they never pass the room the refusal
+            # lines leave.
             stderr_floor = min(len(stderr), cls._COACH_WHOLE_FEATURE_STDERR_FLOOR)
-            stdout = cut_tail(stdout, limit - stderr_floor) if stdout else ""
-            stderr = cut_tail(stderr, limit - len(stdout)) if stderr else ""
+            stdout = cut_tail(stdout, room - stderr_floor) if stdout else ""
+            stderr = cut_tail(stderr, room - len(stdout)) if stderr else ""
             exit_code = run.get("exit_code")
             outcome = run.get("outcome") or "unknown"
             lines = [
                 f"- outcome: {outcome}",
                 f"- exit code: {exit_code if exit_code is not None else 'none'}"
                 + (" (timed out)" if run.get("timed_out") else ""),
+            ]
+            if refusals:
+                lines += [
+                    "- the factory's model server refused calls the check made "
+                    "(the same lines the repair is given):",
+                    "~~~text",
+                    refusals,
+                    "~~~",
+                ]
+            lines += [
                 "- standard output (the end of it):",
                 "~~~text",
                 stdout or "(nothing)",

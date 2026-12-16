@@ -434,3 +434,123 @@ def test_only_a_run_that_failed_sends_the_turn_back(tmp_path: Path, record: Dict
 
     assert result.report["decision"] == "approve"
     assert not any(i.get("category") == "whole_feature_check" for i in result.report["issues"])
+
+
+# ---------------------------------------------------------------------------
+# Version 2 (16 December 2026): rebuilt on the release that gives the repair the
+# model server's refusal, and the reviewer is shown the same lines.
+# ---------------------------------------------------------------------------
+
+SERVER_SAYS = "System message must be at the beginning of the conversation."
+
+
+def _model_calls(message: str = SERVER_SAYS, *, refusals: int = 1, calls: int = 3) -> Dict[str, Any]:
+    return {
+        "calls": calls,
+        "failed": refusals,
+        "refusals": [
+            {"status": 400, "method": "POST", "path": "/v1/chat/completions",
+             "message": message if refusals == 1 else f"{message} ({i})", "count": 1,
+             "first_at": "2026-12-10T02:13:33Z"}
+            for i in range(refusals)
+        ],
+        "refusals_not_kept": 0,
+    }
+
+
+def test_the_repair_text_keeps_both_the_released_lines_and_version_1_s() -> None:
+    """The one conflict: main's protected-file clause and refusal lines stay where
+    main puts them; version 1's rule replaces the old sentence and its paragraphs
+    go at the end."""
+    from guardkit.orchestrator.protected_paths import PROTECTED_FILE_CLAUSE
+
+    text = build_feature_check_feedback(
+        _attempt(model_calls=_model_calls()), request_words=REQUEST_WORDS, titles=[SCENARIO_TITLE],
+        build_files=["src/assess.py"], model_in_shell=True,
+    )
+
+    assert "The check is the project's, and you must not edit it." not in text
+    assert "and why. " + PROTECTED_FILE_CLAUSE in text
+    order = [
+        "the answers it expects, and how strictly it compares",
+        PROTECTED_FILE_CLAUSE,
+        "Check command:",
+        "Result: exit=1, expected=0",
+        "THE FACTORY'S MODEL REFUSED CALLS DURING THIS CHECK.",
+        SERVER_SAYS,
+        "stdout (last",
+        REQUEST_WORDS,
+        "Any task of this build may have written the code at fault",
+        "$FACTORY_MODEL_URL, model $FACTORY_MODEL_NAME",
+    ]
+    positions = [text.index(piece) for piece in order]
+    assert positions == sorted(positions)
+
+
+def _section(record: Dict[str, Any]) -> str:
+    return AgentInvoker._render_whole_feature_check_section(_bundle(record))
+
+
+def _parts(section: str) -> tuple[str, str]:
+    """This turn's part and the failed attempt's part of the section."""
+    own, before = section.split("### On the code that failed before")
+    return own.split("### On this turn's code")[1], before
+
+
+def test_the_reviewer_sees_the_server_s_refusal_for_the_failed_attempt() -> None:
+    previous = {"outcome": "failed", "exit_code": 1, "stdout_tail": "the model could not be reached",
+                "model_calls": _model_calls()}
+    own, before = _parts(_section(_record(outcome="passed", exit_code=0, previous_failed_attempt=previous,
+                                          model_calls={"calls": 3, "failed": 0, "refusals": []})))
+
+    assert "the factory's model server refused calls the check made" in before
+    assert f"400 to POST /v1/chat/completions (1 time): {SERVER_SAYS}" in before
+    assert "1 of those calls got an error reply" in before
+    # The server's words come before the check's own wording of the failure.
+    assert before.index(SERVER_SAYS) < before.index("the model could not be reached")
+    assert "refused" not in own.lower()
+
+
+def test_the_reviewer_sees_the_server_s_refusal_for_the_turn_s_own_run() -> None:
+    own, before = _parts(_section(_record(model_calls=_model_calls())))
+
+    assert f"400 to POST /v1/chat/completions (1 time): {SERVER_SAYS}" in own
+    assert "THE FACTORY'S MODEL REFUSED CALLS DURING THIS CHECK." in own
+    assert "refused" not in before.lower()
+
+
+def test_no_refusal_means_the_section_is_as_released() -> None:
+    plain = _section(_record())
+    no_calls = _section(_record(model_calls={}))
+    none_refused = _section(_record(
+        model_calls={"calls": 4, "failed": 0, "refusals": [], "refusals_not_kept": 0},
+        previous_failed_attempt={"outcome": "failed", "exit_code": 1, "stdout_tail": "before",
+                                 "model_calls": {"calls": 2, "failed": 0, "refusals": []}},
+    ))
+
+    assert plain == no_calls == none_refused
+    assert "refused" not in plain.lower()
+
+
+def test_the_refusal_lines_share_the_run_s_size_limit() -> None:
+    limit = AgentInvoker._COACH_WHOLE_FEATURE_OUTPUT_LIMIT
+    long_output = "x" * (2 * limit)
+    many = _model_calls("y" * 1500, refusals=20)
+    own, _ = _parts(_section(_record(stdout_tail=long_output, stderr_tail="e" * 300, model_calls=many)))
+
+    blocks = own.split("~~~text\n")[1:]
+    refusal_block, stdout_block, stderr_block = (b.split("\n~~~")[0] for b in blocks)
+    assert refusal_block.startswith("THE FACTORY'S MODEL REFUSED CALLS DURING THIS CHECK.")
+    assert refusal_block.endswith("…[cut]")
+    assert len(refusal_block) <= limit // 2 + len(" …[cut]")
+    assert stderr_block == "e" * 300, "stderr keeps its floor"
+    assert len(refusal_block) + len(stdout_block) + len(stderr_block) <= limit + len(" …[cut]")
+
+
+def test_the_reviewer_s_prompt_carries_the_server_s_words(tmp_path: Path) -> None:
+    previous = {"outcome": "failed", "exit_code": 1, "stdout_tail": "the model could not be reached",
+                "model_calls": _model_calls()}
+    _, calls = _coach(tmp_path, _bundle(_record(outcome="passed", exit_code=0,
+                                                previous_failed_attempt=previous)))
+
+    assert SERVER_SAYS in calls[1]["prompt"]
