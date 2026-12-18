@@ -479,6 +479,102 @@ def _folder_fingerprint(folder: Path) -> str:
     return digest.hexdigest()
 
 
+def part_installs_record_path(worktree_path: Path) -> Path:
+    """Where each part's last install is remembered (the folder's tracked
+    files' fingerprint), per worktree, outside the worktree."""
+    return (
+        TaskArtifactPaths.task_private_dir("part-installs", Path(worktree_path))
+        / "installs.json"
+    )
+
+
+def _part_install_env(
+    worktree_path: Path, validator: Optional["CoachValidator"]
+) -> Dict[str, str]:
+    """A part install's environment: the after-turn check's
+    (``_checker_declared_env``), or at set-up, with no validator, the root
+    install's: the main checkout's ``launch:`` block, since no task or test
+    service exists yet. A module-level function, for the process-launch
+    guard."""
+    return project_command_environment(
+        worktree_path,
+        validator._launch_declaration(False) if validator is not None
+        else load_launch_declaration(main_checkout_root(worktree_path)),
+        additions=validator._command_additions(None, True) if validator is not None else {},
+    )
+
+
+def install_part_if_due(
+    worktree_path: Path,
+    part: DeclaredPart,
+    validator: Optional["CoachValidator"] = None,
+    when: str = "before its tests",
+) -> Tuple[bool, Optional[str]]:
+    """Run a component's or pattern part's declared ``install`` when due.
+
+    The one implementation the after-turn check and the build's set-up share
+    (18 December 2026), with one record (:func:`part_installs_record_path`),
+    so a part installed at set-up is installed again only when the files git
+    tracks directly in its folder have changed. See
+    ``CoachValidator._install_part_if_due`` for the rule.
+
+    Returns ``(ran, problem)``: ``problem`` is ``None`` when nothing was due
+    or the install succeeded, otherwise the end of the sentence "the declared
+    install (`...`) for part NAME ..." saying why it did not.
+    """
+    toolchain = part.toolchain
+    if toolchain is None or not toolchain.install:
+        return False, None
+    command = toolchain.install
+    worktree_path = Path(worktree_path)
+    try:
+        folder = resolve_component_cwd(worktree_path, toolchain.cwd)
+    except ValueError as exc:
+        return False, f"was not run: {exc}"
+    key = f"{worktree_path.resolve()}::{toolchain.cwd}"
+    record_path = part_installs_record_path(worktree_path)
+    try:
+        records = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(records, dict):
+            records = {}
+    except (OSError, ValueError):
+        records = {}
+    if records.get(key) == _folder_fingerprint(folder):
+        return False, None
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        return False, f"could not be split into arguments ({exc})"
+    if not argv:
+        return False, "is empty"
+    logger.info(
+        "Installing part %s %s: %s (in %s)", part.name, when, command, toolchain.cwd,
+    )
+    try:
+        done = process_group.run_project_command(
+            argv,
+            cwd=str(folder),
+            capture_output=True,
+            text=True,
+            timeout=toolchain.install_timeout,
+            env=_part_install_env(worktree_path, validator),
+        )
+    except subprocess.TimeoutExpired:
+        return True, f"ran out of its {toolchain.install_timeout} seconds"
+    except OSError as exc:
+        return True, f"could not start: {exc.strerror or type(exc).__name__}"
+    if done.returncode != 0:
+        tail = ((done.stderr or "") + (done.stdout or "")).strip()[-600:]
+        return True, f"failed (exit {done.returncode}): {tail or '(no output)'}"
+    records[key] = _folder_fingerprint(folder)
+    try:
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(json.dumps(records, indent=2), encoding="utf-8")
+    except OSError as exc:
+        logger.warning("Could not remember the install of part %s: %s", part.name, exc)
+    return True, None
+
+
 def _part_outcome(result: IndependentTestResult) -> str:
     if result.check_could_not_run or result.signal_absent:
         return "could not run"
@@ -1174,18 +1270,6 @@ class CoachValidator:
                     reported.add(path.as_posix())
         return sorted(reported), "the builder's report"
 
-    #: Where each part's last install is remembered (the folder's dependency
-    #: files' fingerprint), per worktree, outside the worktree.
-    _PART_INSTALLS_RECORD = "part-installs"
-
-    def _part_installs_path(self) -> Path:
-        return (
-            TaskArtifactPaths.task_private_dir(
-                self._PART_INSTALLS_RECORD, self.worktree_path
-            )
-            / "installs.json"
-        )
-
     def _install_part_if_due(
         self, part: DeclaredPart
     ) -> Optional[IndependentTestResult]:
@@ -1198,77 +1282,23 @@ class CoachValidator:
         GuardKit names no file; whatever a project keeps there counts. The
         install runs in the part's folder as the argument list the text
         splits into, with the part's ``install_timeout``. The root component
-        is installed by the build's own bootstrap and is not run here.
+        is installed by the build's own bootstrap and is not run here. The
+        build's set-up runs the same install with the same record
+        (:func:`install_part_if_due`, 18 December 2026).
 
         Returns ``None`` when nothing was due or the install succeeded, and
         "the check could not run" (naming the part and the install) when it
         failed, timed out or could not start (31 October 2026).
         """
-        toolchain = part.toolchain
-        if toolchain is None or not toolchain.install:
+        _ran, problem = install_part_if_due(self.worktree_path, part, self)
+        if problem is None:
             return None
-        command = toolchain.install
-
-        def could_not_run(why: str) -> IndependentTestResult:
-            return IndependentTestResult.could_not_run(
-                test_command=command,
-                detail=f"the declared install (`{command}`) for part {part.name} {why}",
-                duration_seconds=0.0,
-            )
-
-        try:
-            folder = resolve_component_cwd(self.worktree_path, toolchain.cwd)
-        except ValueError as exc:
-            return could_not_run(f"was not run: {exc}")
-        key = f"{self.worktree_path.resolve()}::{toolchain.cwd}"
-        record_path = self._part_installs_path()
-        try:
-            records = json.loads(record_path.read_text(encoding="utf-8"))
-            if not isinstance(records, dict):
-                records = {}
-        except (OSError, ValueError):
-            records = {}
-        if records.get(key) == _folder_fingerprint(folder):
-            return None
-        try:
-            argv = shlex.split(command)
-        except ValueError as exc:
-            return could_not_run(f"could not be split into arguments ({exc})")
-        if not argv:
-            return could_not_run("is empty")
-        logger.info(
-            "Installing part %s before its tests: %s (in %s)",
-            part.name, command, toolchain.cwd,
+        command = part.toolchain.install if part.toolchain is not None else ""
+        return IndependentTestResult.could_not_run(
+            test_command=command,
+            detail=f"the declared install (`{command}`) for part {part.name} {problem}",
+            duration_seconds=0.0,
         )
-        try:
-            done = process_group.run_project_command(
-                argv,
-                cwd=str(folder),
-                capture_output=True,
-                text=True,
-                timeout=toolchain.install_timeout,
-                env=_checker_declared_env(self),
-            )
-        except subprocess.TimeoutExpired:
-            return could_not_run(
-                f"ran out of its {toolchain.install_timeout} seconds"
-            )
-        except OSError as exc:
-            return could_not_run(
-                f"could not start: {exc.strerror or type(exc).__name__}"
-            )
-        if done.returncode != 0:
-            tail = ((done.stderr or "") + (done.stdout or "")).strip()[-600:]
-            return could_not_run(
-                f"failed (exit {done.returncode}): {tail or '(no output)'}"
-            )
-        records[key] = _folder_fingerprint(folder)
-        try:
-            record_path.parent.mkdir(parents=True, exist_ok=True)
-            record_path.write_text(json.dumps(records, indent=2), encoding="utf-8")
-        except OSError as exc:
-            logger.warning("Could not remember the install of part %s: %s", part.name, exc)
-        return None
 
     def run_changed_parts(
         self,

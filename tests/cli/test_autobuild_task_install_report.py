@@ -34,7 +34,7 @@ from click.testing import CliRunner
 from guardkit.cli.main import cli
 from guardkit.orchestrator.autobuild import AutoBuildOrchestrator, OrchestrationResult
 from guardkit.orchestrator.environment_bootstrap import (
-    NO_INSTALL_DECLARED,
+    NOTHING_DECLARED,
     rerun_declared_install_if_due,
 )
 
@@ -125,7 +125,7 @@ def _run_task(caplog: pytest.LogCaptureFixture, *extra: str):
 
 
 def _said(caplog: pytest.LogCaptureFixture) -> List[str]:
-    return [r.getMessage() for r in caplog.records if NO_INSTALL_DECLARED in r.getMessage()]
+    return [r.getMessage() for r in caplog.records if NOTHING_DECLARED in r.getMessage()]
 
 
 def test_a_standalone_task_says_once_that_nothing_is_installed(
@@ -137,7 +137,7 @@ def test_a_standalone_task_says_once_that_nothing_is_installed(
     assert len(worktrees_seen) == 1
     # The worktree is the build's own, not the checkout the command ran in.
     assert worktrees_seen[0] != repo
-    assert _said(caplog) == [f"Environment: {NO_INSTALL_DECLARED}"]
+    assert _said(caplog) == [f"Environment: {NOTHING_DECLARED}"]
     assert not (worktrees_seen[0] / ".venv").exists()
 
 

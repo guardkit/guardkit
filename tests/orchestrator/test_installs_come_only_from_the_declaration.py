@@ -33,6 +33,7 @@ import yaml
 
 from guardkit.orchestrator.environment_bootstrap import (
     NO_INSTALL_DECLARED,
+    NOTHING_DECLARED,
     EnvironmentBootstrapper,
     bootstrap_worktree,
     declared_root_install,
@@ -145,9 +146,9 @@ class TestNoDeclarationMeansNoInstall:
                 result = orchestrator._bootstrap_environment(worktree)
                 assert result is not None and result.declared is False
 
-        said = [r for r in caplog.records if NO_INSTALL_DECLARED in r.getMessage()]
+        said = [r for r in caplog.records if NOTHING_DECLARED in r.getMessage()]
         assert len(said) == 1
-        assert capsys.readouterr().out.count(NO_INSTALL_DECLARED) == 1
+        assert capsys.readouterr().out.count(NOTHING_DECLARED) == 1
         _no_environment_made(repo)
 
     def test_a_turn_runs_nothing(self, repo: Path) -> None:
@@ -160,7 +161,7 @@ class TestNoDeclarationMeansNoInstall:
 
         assert block["declared"] is False
         assert block["ran"] is False and block["success"] is True
-        assert block["summary"] == NO_INSTALL_DECLARED
+        assert block["summary"] == NOTHING_DECLARED
         _no_environment_made(repo)
 
 

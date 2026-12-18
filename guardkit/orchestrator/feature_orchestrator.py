@@ -116,9 +116,11 @@ from guardkit.orchestrator.feature_validator import (
     format_preflight_report,
 )
 from guardkit.orchestrator.environment_bootstrap import (
+    NOTHING_DECLARED,
     BootstrapResult,
     EnvironmentBootstrapper,
     declared_root_install,
+    install_declared_parts,
 )
 from guardkit.orchestrator.toolchain_declaration import ToolchainDeclarationError
 from guardkit.orchestrator.uv_sources_links import (
@@ -1517,12 +1519,13 @@ class FeatureOrchestrator:
 
     def _bootstrap_environment(self, worktree: Worktree) -> Optional[BootstrapResult]:
         """
-        Run the project's declared root install in the worktree.
+        Run the project's declared root install in the worktree, then each
+        declared part's install that is due (18 December 2026).
 
-        Called after worktree creation (Phase 1.5) and between waves. Only a
-        declared ``toolchain.install`` runs (1 November 2026: installs come
-        only from the project's declaration). With none declared nothing is
-        installed and the log says so once. A failed install is a warning,
+        Called after worktree creation (Phase 1.5), on resume and between
+        waves. Only declared installs run (1 November 2026: installs come
+        only from the project's declaration). With no root install declared
+        the log says so once; a part's install problem is logged and skipped. A failed install is a warning,
         never a stop (step 2, 26 October 2026): when the project's tests then
         cannot start, the reviewer is told so.
 
@@ -1550,14 +1553,18 @@ class FeatureOrchestrator:
         except Exception as e:
             logger.warning(f"Environment bootstrap failed: {e}")
             console.print(f"[yellow]\u26a0[/yellow] Environment bootstrap failed: {e}")
+            install_declared_parts(worktree.path)
             return None
 
+        # Not behind the root's "nothing declared": the parts install anyway.
+        part_installs = install_declared_parts(worktree.path)
         if not result.declared:
             # Said once per build, not again at every wave.
             if not getattr(self, "_said_no_install_declared", False):
                 self._said_no_install_declared = True
-                logger.info("Environment: %s", result.summary)
-                console.print(f"[cyan]\u2699[/cyan] Environment: {result.summary}")
+                said = result.summary if part_installs else NOTHING_DECLARED
+                logger.info("Environment: %s", said)
+                console.print(f"[cyan]\u2699[/cyan] Environment: {said}")
         elif result.success:
             logger.info("Environment: %s", result.summary)
             console.print(f"[green]\u2713[/green] Environment: {result.summary}")

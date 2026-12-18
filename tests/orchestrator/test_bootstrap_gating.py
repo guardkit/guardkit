@@ -210,7 +210,7 @@ def test_a_missing_declaration_directory_installs_nothing(
 
     assert result is not None and result.success is True and result.declared is False
     run.assert_not_called()
-    assert "no install declared; nothing installed" in capsys.readouterr().out
+    assert "no install declared for the root or any part; nothing installed" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

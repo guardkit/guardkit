@@ -7,13 +7,17 @@ Installs come only from the project's own declaration (1 November 2026; Rich,
 * The root ``toolchain.install`` in ``.guardkit/config.yaml`` runs here, in
   the worktree's root folder, before the agents work, and again when a file
   it serves has changed (:func:`rerun_declared_install_if_due`).
-* A component's or a ``parts:`` entry's ``install`` runs before that part's
-  tests, in its folder (``CoachValidator._install_part_if_due``).
+* A component's or a ``parts:`` entry's ``install`` runs in its folder at
+  set-up, before the builder starts (:func:`install_declared_parts`, 18
+  December 2026), and again before that part's tests when its own files
+  changed (``CoachValidator._install_part_if_due``; one shared record).
 
 Nothing is worked out from a project's files. No package manager is chosen
 from a manifest, no virtual environment is made, and no interpreter is looked
 for. A project that declares no install gets none, and the build log says so
-once, in plain words: "no install declared; nothing installed". A declared
+once, in plain words: "no root install declared; nothing installed at the
+root", or, when no part declares one either, "no install declared for the
+root or any part; nothing installed". A declared
 install that fails, runs out of time or cannot start is reported with its
 output, and the after-task check then says the project's tests could not run.
 
@@ -55,7 +59,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 logger = logging.getLogger(__name__)
 
 #: What the build log says, once, when the project declares no root install.
-NO_INSTALL_DECLARED = "no install declared; nothing installed"
+NO_INSTALL_DECLARED = "no root install declared; nothing installed at the root"
+#: What it says instead when no part declares an install either.
+NOTHING_DECLARED = "no install declared for the root or any part; nothing installed"
 
 # Truncate output excerpts attached to a failure. The whole output is still
 # logged at WARNING; this bounds what rides along on the result.
@@ -514,6 +520,66 @@ class EnvironmentBootstrapper:
             logger.warning("Could not save bootstrap state to %s: %s", self._state_file, exc)
 
 
+def install_declared_parts(root: Path) -> int:
+    """At set-up, before the builder starts: run each declared part's
+    ``install`` in its folder when it is due (18 December 2026).
+
+    The parts are the ones the end-of-build check installs
+    (``full_check_parts``); nothing is skipped because of what a task
+    changes. The install, its record and its environment rule are the
+    after-turn check's (``install_part_if_due``), so that check installs a
+    part again only when the part's own files changed. The environment is the
+    root install's: no task or test services exist yet at set-up. Every
+    problem is logged and skipped; this never raises. Returns how many parts
+    declare an install.
+    """
+    from guardkit.orchestrator.quality_gates.coach_validator import (
+        install_part_if_due,
+    )
+    from guardkit.orchestrator.toolchain_declaration import (
+        full_check_parts,
+        load_toolchain_declaration,
+        resolve_component_cwd,
+    )
+
+    root = Path(root)
+    try:
+        declaration = load_toolchain_declaration(root, strict=True)
+        parts = [
+            p for p in full_check_parts(declaration, root)
+            if p.toolchain is not None and p.toolchain.install
+        ]
+    except Exception as exc:  # noqa: BLE001 - logged; the build goes on
+        logger.warning("No part's install was run at set-up: the declaration could not be read: %s", exc)
+        return 0
+
+    for part in parts:
+        command = part.toolchain.install
+        try:
+            if not resolve_component_cwd(root, part.cwd).is_dir():
+                logger.warning("Part %s: install `%s` not run at set-up: its folder %s does not exist yet",
+                               part.name, command, part.cwd)
+                continue
+        except ValueError as exc:
+            logger.warning("Part %s: install `%s` not run at set-up: its folder was refused: %s",
+                           part.name, command, exc)
+            continue
+        start = time.monotonic()
+        try:
+            ran, problem = install_part_if_due(root, part, None, "at set-up, before the builder starts")
+        except Exception as exc:  # noqa: BLE001 - logged; the build goes on
+            ran, problem = True, f"could not run: {exc}"
+        seconds = time.monotonic() - start
+        if problem is not None:
+            logger.warning("Part %s: install `%s` %s (%.1f seconds); the build goes on",
+                           part.name, command, problem, seconds)
+        elif ran:
+            logger.info("Part %s: install `%s` succeeded in %.1f seconds", part.name, command, seconds)
+        else:
+            logger.info("Part %s: install `%s` already done for these files", part.name, command)
+    return len(parts)
+
+
 def bootstrap_worktree(root: Path) -> BootstrapResult:
     """Run the project's declared root install in ``root`` when it is due.
 
@@ -536,11 +602,13 @@ def rerun_declared_install_if_due(root: Path) -> Optional[BootstrapResult]:
 
 __all__ = [
     "NO_INSTALL_DECLARED",
+    "NOTHING_DECLARED",
     "DeclaredInstall",
     "BootstrapFailureDetail",
     "BootstrapResult",
     "EnvironmentBootstrapper",
     "declared_root_install",
     "bootstrap_worktree",
+    "install_declared_parts",
     "rerun_declared_install_if_due",
 ]

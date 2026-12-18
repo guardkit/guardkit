@@ -390,13 +390,16 @@ def install_declared(worktree_root: Path) -> Dict[str, Any]:
     the receipt's ``bootstrap`` block. Never raises.
     """
     from guardkit.orchestrator.environment_bootstrap import (  # noqa: PLC0415
+        NOTHING_DECLARED,
         bootstrap_worktree,
+        install_declared_parts,
     )
 
     root = Path(worktree_root)
     try:
         result = bootstrap_worktree(root)
     except Exception as exc:  # noqa: BLE001 — the leg goes on and says why
+        install_declared_parts(root)
         return {
             "declared": None,
             "ran": False,
@@ -406,13 +409,18 @@ def install_declared(worktree_root: Path) -> Dict[str, Any]:
                 f"({type(exc).__name__}: {exc})"
             ),
         }
+    # Each declared part's install too (18 December 2026); never raises.
+    part_installs = install_declared_parts(root)
     return {
         "declared": result.declared,
         "command": result.command,
         "ran": result.installs_attempted > 0,
         "skipped": result.skipped,
         "success": result.success,
-        "summary": result.summary,
+        "summary": (
+            NOTHING_DECLARED if not result.declared and not part_installs
+            else result.summary
+        ),
         "error": result.error,
         "duration_seconds": round(result.duration_seconds, 3),
     }

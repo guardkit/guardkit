@@ -3010,16 +3010,19 @@ class AutoBuildOrchestrator:
 
         The bootstrap's saved record makes a resumed build a skip when
         nothing the install serves has changed, and makes the first turn's
-        per-turn check a skip unless that turn changed such a file. With
-        nothing declared, the log says "no install declared; nothing
-        installed" once. A failed install is a warning, not a stop, as in a
+        per-turn check a skip unless that turn changed such a file. Each
+        declared part's install then runs when due (18 December 2026,
+        ``install_declared_parts``). With nothing declared, the log says so
+        once. A failed install is a warning, not a stop, as in a
         feature build: the after-task check then says the project's tests
         could not run. A declaration that cannot be read is logged here and
         again by the per-turn check.
         """
         from guardkit.orchestrator.environment_bootstrap import (
+            NOTHING_DECLARED,
             EnvironmentBootstrapper,
             declared_root_install,
+            install_declared_parts,
         )
 
         try:
@@ -3030,8 +3033,12 @@ class AutoBuildOrchestrator:
                 "The declared install could not be read or run before the first turn: %s",
                 exc,
             )
+            install_declared_parts(root)
             return
-        if result.success:
+        part_installs = install_declared_parts(root)
+        if not result.declared and not part_installs:
+            logger.info("Environment: %s", NOTHING_DECLARED)
+        elif result.success:
             logger.info("Environment: %s", result.summary)
         else:
             logger.warning("Environment: %s", result.summary)
